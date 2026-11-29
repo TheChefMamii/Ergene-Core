@@ -1,0 +1,4 @@
+numpy==1.26.4
+opencv-python-headless==4.10.0.84
+tflite-runtime==2.14.0
+pycocotools==2.0.7
