@@ -12,6 +12,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from tflite_runtime.interpreter import Interpreter, load_delegate
+from concurrent.futures import ThreadPoolExecutor
 
 try:
     from pycocotools.coco import COCO
@@ -89,104 +90,113 @@ def preprocess(image, target_hw, layout, dtype, scale, zero_point):
 
 # BLOK 3: ÜST ÜSTE BİNEN KUTULARI ELEME VE ÇIKTI ÇÖZÜCÜ 
 
-def nms(boxes, scores, iou_threshold=0.5):
-    if len(boxes) == 0:
-        return []
-    x1, y1, x2, y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
-    areas = (x2 - x1) * (y2 - y1)
-    order = scores.argsort()[::-1]
-    keep = []
+def fast_nms(boxes_xyxy, scores, class_ids, conf_threshold=0.25, iou_threshold=0.5):
+    """Siniflari birbirine karistirmadan tek seferde C++ (OpenCV) uzerinden NMS yapar."""
+    if len(boxes_xyxy) == 0:
+        return [], [], []
 
-    while order.size > 0:
-        i = order[0]
-        keep.append(i)
-        xx1 = np.maximum(x1[i], x1[order[1:]])
-        yy1 = np.maximum(y1[i], y1[order[1:]])
-        xx2 = np.minimum(x2[i], x2[order[1:]])
-        yy2 = np.minimum(y2[i], y2[order[1:]])
-        w = np.maximum(0.0, xx2 - xx1)
-        h = np.maximum(0.0, yy2 - yy1)
-        inter = w * h
-        iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-6)
-        inds = np.where(iou <= iou_threshold)[0]
-        order = order[inds + 1]
-    return keep
+    # Farkli siniflarin kutulari birbirini silmesin diye sinif basina koordinat kaydirma
+    max_offset = 7680.0
+    offsets = class_ids.astype(np.float32) * max_offset
+
+    # cv2.dnn.NMSBoxes [x, y, genislik, yukseklik] formati bekler
+    bboxes_xywh = np.column_stack([
+        boxes_xyxy[:, 0] + offsets,
+        boxes_xyxy[:, 1] + offsets,
+        boxes_xyxy[:, 2] - boxes_xyxy[:, 0],
+        boxes_xyxy[:, 3] - boxes_xyxy[:, 1],
+    ]).tolist()
+
+    indices = cv2.dnn.NMSBoxes(
+        bboxes=bboxes_xywh,
+        scores=scores.tolist(),
+        score_threshold=conf_threshold,
+        nms_threshold=iou_threshold,
+    )
+
+    if len(indices) == 0:
+        return [], [], []
+
+    keep = np.array(indices).flatten()
+    return boxes_xyxy[keep], scores[keep], class_ids[keep]
 
 
 def postprocess(raw_output, ratio, dwdh, num_classes, conf_threshold=0.25, iou_threshold=0.5):
-    """Model cikisini orijinal goruntu koordinatlarina, skorlara ve siniflara cevirir."""
+    """Ham YOLOX cikisini (Durum B: [1, N, 36]) orijinal goruntu kutularina cevirir."""
     preds = np.squeeze(raw_output, axis=0)
 
-    # Durum A: Model icinde NMS/decode gomulu ise [N, 6] -> (x1, y1, x2, y2, skor, sinif)
-    if preds.ndim == 2 and preds.shape[1] == 6:
-        mask = preds[:, 4] > conf_threshold
-        preds = preds[mask]
-        if len(preds) == 0:
-            return [], [], []
-        boxes = preds[:, :4].copy()
-        boxes[:, [0, 2]] = (boxes[:, [0, 2]] - dwdh[0]) / ratio
-        boxes[:, [1, 3]] = (boxes[:, [1, 3]] - dwdh[1]) / ratio
-        return boxes, preds[:, 4], preds[:, 5].astype(int)
-
-    # Durum B: Standart YOLOX cikisi [N, 5 + num_classes] (31 sinif icin 36 sutun)
     expected_cols = 5 + num_classes
-    if preds.shape[1] != expected_cols:
-        raise ValueError(f"Model cikis sutun sayisi ({preds.shape[1]}) ile 5+{num_classes} uyusmuyor!")
+    if preds.ndim != 2 or preds.shape[1] != expected_cols:
+        raise ValueError(f"Model cikis sekli {preds.shape} beklenenden farkli! [N, {expected_cols}] olmali.")
 
-    cx, cy, w, h = preds[:, 0], preds[:, 1], preds[:, 2], preds[:, 3]
-    obj_conf = preds[:, 4]
-    cls_conf = preds[:, 5:]
-
-    class_ids = cls_conf.argmax(axis=1)
-    scores = obj_conf * cls_conf.max(axis=1)
-
-    mask = scores > conf_threshold
-    if not mask.any():
+    # Erken eleme sistemi
+    obj_mask = preds[:, 4] > conf_threshold
+    if not obj_mask.any():
         return [], [], []
 
-    cx, cy, w, h = cx[mask], cy[mask], w[mask], h[mask]
-    scores = scores[mask]
-    class_ids = class_ids[mask]
+    cand = preds[obj_mask]
+    cls_conf = cand[:, 5:]
+    class_ids = cls_conf.argmax(axis=1)
+    scores = cand[:, 4] * cls_conf.max(axis=1)
 
+    # skor kontrolü
+    score_mask = scores > conf_threshold
+    if not score_mask.any():
+        return [], [], []
+
+    cand = cand[score_mask]
+    scores = scores[score_mask]
+    class_ids = class_ids[score_mask]
+
+    cx, cy, w, h = cand[:, 0], cand[:, 1], cand[:, 2], cand[:, 3]
     x1 = (cx - w / 2.0 - dwdh[0]) / ratio
     y1 = (cy - h / 2.0 - dwdh[1]) / ratio
     x2 = (cx + w / 2.0 - dwdh[0]) / ratio
     y2 = (cy + h / 2.0 - dwdh[1]) / ratio
     boxes = np.stack([x1, y1, x2, y2], axis=1)
 
-    final_boxes, final_scores, final_classes = [], [], []
-    for cid in np.unique(class_ids):
-        idx = np.where(class_ids == cid)[0]
-        keep = nms(boxes[idx], scores[idx], iou_threshold)
-        final_boxes.extend(boxes[idx][keep])
-        final_scores.extend(scores[idx][keep])
-        final_classes.extend(class_ids[idx][keep])
-
-    return final_boxes, final_scores, final_classes
+    # 4. C++ NMS ile ust uste binen kopya kutulari temizleyen kısım
+    return fast_nms(boxes, scores, class_ids, conf_threshold=conf_threshold, iou_threshold=iou_threshold)
 
 
 
-# BLOK 4: HIZLANDIRICI (TIDL) YÜKLEME VE ÇIKARIM DÖNGÜSÜ
+# BLOK 4: HIZLANDIRICI TIDL YÜKLEME VE ÇIKARIM DÖNGÜSÜ
 
 def build_interpreter(model_path, use_delegate=True, artifacts_dir=None):
     delegates = []
     if use_delegate:
         delegate_path = "/usr/lib/libtidl_tfl_delegate.so"
         if os.path.exists(delegate_path):
-            options = {}
+            options = {"debug_level": 0}
             if artifacts_dir and os.path.isdir(artifacts_dir):
                 options["artifacts_folder"] = artifacts_dir
             try:
                 delegates = [load_delegate(delegate_path, options=options)]
                 print(f"TIDL hizlandirici aktif (artifacts: {artifacts_dir or 'varsayilan'})")
             except (ValueError, OSError) as e:
-                print(f"TIDL yuklenemedi, CPU moduna gecildi: {e}")
+                print(f"TIDL yuklenemedi Cpu da devam edilcek: {e}")
         else:
-            print("TIDL kutuphanesi bulunamadi, CPU modunda calisiliyor.")
+            print("TIDL kutuphanesi bulunamadi Cpu da devam edilcek")
 
-    interpreter = Interpreter(model_path=model_path, experimental_delegates=delegates)
+    # O1 uzerindeki 4 ARM cekirdegini tam kapasite kullan
+    cpu_threads = os.cpu_count() or 4
+    interpreter = Interpreter(
+        model_path=model_path,
+        experimental_delegates=delegates,
+        num_threads=cpu_threads,
+    )
     interpreter.allocate_tensors()
     return interpreter
+
+
+def _prepare_frame(img_file, target_hw, layout, dtype, scale, zero_point):
+    """Arka plan is parcacigi icin disk okuma ve on isleme gorevi."""
+    image = cv2.imread(str(img_file))
+    if image is None:
+        return None
+    h, w = image.shape[:2]
+    input_data, ratio, dwdh = preprocess(image, target_hw, layout, dtype, scale, zero_point)
+    return img_file, h, w, input_data, ratio, dwdh
 
 
 def run_inference(model_path, test_seti, classes_file, use_delegate=True, artifacts_dir=None, conf_th=0.25):
@@ -198,9 +208,12 @@ def run_inference(model_path, test_seti, classes_file, use_delegate=True, artifa
     output_detail = interpreter.get_output_details()[0]
     target_hw, layout, dtype, scale, zero_point = parse_input_spec(input_detail)
 
-    # Olcum oncesi 2 bos kare ile donanimi isit (ilk yukleme gecikmesini eler)
+    # Kopyasiz cikti bellek gorunumu
+    output_tensor = interpreter.tensor(output_detail["index"])
+
+    # Olcum oncesi 4 bos kare ile donanimi isitir ve islemciyi tam performansa cikarir
     dummy = np.zeros(input_detail["shape"], dtype=dtype)
-    for _ in range(2):
+    for _ in range(4):
         interpreter.set_tensor(input_detail["index"], dummy)
         interpreter.invoke()
 
@@ -221,55 +234,59 @@ def run_inference(model_path, test_seti, classes_file, use_delegate=True, artifa
 
     latencies = []
 
-    for img_id, img_file in enumerate(image_files):
-        image = cv2.imread(str(img_file))
-        if image is None:
-            continue
-        h, w = image.shape[:2]
+    # TIDL mevcut kareyi islerken arka planda sonraki kareleri hazirlar
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        prepared_stream = executor.map(
+            lambda f: _prepare_frame(f, target_hw, layout, dtype, scale, zero_point),
+            image_files,
+            chunksize=1,
+        )
 
-        coco_gt["images"].append({"id": img_id, "width": w, "height": h, "file_name": img_file.name})
+        for img_id, item in enumerate(prepared_stream):
+            if item is None:
+                continue
+            img_file, h, w, input_data, ratio, dwdh = item
 
-        label_file = label_dir / f"{img_file.stem}.txt"
-        if label_file.exists():
-            with open(label_file, "r", encoding="utf-8") as f:
-                for line in f:
-                    parts = line.strip().split()
-                    if len(parts) >= 5:
-                        cls = int(parts[0])
-                        x_c, y_c, bw, bh = map(float, parts[1:5])
-                        x1 = (x_c - bw / 2.0) * w
-                        y1 = (y_c - bh / 2.0) * h
-                        box_w = bw * w
-                        box_h = bh * h
-                        coco_gt["annotations"].append({
-                            "id": ann_id,
-                            "image_id": img_id,
-                            "category_id": cls,
-                            "bbox": [x1, y1, box_w, box_h],
-                            "area": box_w * box_h,
-                            "iscrowd": 0,
-                        })
-                        ann_id += 1
+            coco_gt["images"].append({"id": img_id, "width": w, "height": h, "file_name": img_file.name})
 
-        input_data, ratio, dwdh = preprocess(image, target_hw, layout, dtype, scale, zero_point)
+            label_file = label_dir / f"{img_file.stem}.txt"
+            if label_file.exists():
+                with open(label_file, "r", encoding="utf-8") as f:
+                    for line in f:
+                        parts = line.strip().split()
+                        if len(parts) >= 5:
+                            cls = int(parts[0])
+                            x_c, y_c, bw, bh = map(float, parts[1:5])
+                            x1 = (x_c - bw / 2.0) * w
+                            y1 = (y_c - bh / 2.0) * h
+                            box_w = bw * w
+                            box_h = bh * h
+                            coco_gt["annotations"].append({
+                                "id": ann_id,
+                                "image_id": img_id,
+                                "category_id": cls,
+                                "bbox": [x1, y1, box_w, box_h],
+                                "area": box_w * box_h,
+                                "iscrowd": 0,
+                            })
+                            ann_id += 1
 
-        t0 = time.perf_counter()
-        interpreter.set_tensor(input_detail["index"], input_data)
-        interpreter.invoke()
-        output_data = interpreter.get_tensor(output_detail["index"])
-        latencies.append((time.perf_counter() - t0) * 1000.0)
+            t0 = time.perf_counter()
+            interpreter.set_tensor(input_detail["index"], input_data)
+            interpreter.invoke()
+            output_data = output_tensor()
+            latencies.append((time.perf_counter() - t0) * 1000.0)
 
-        boxes, scores, class_ids = postprocess(output_data, ratio, dwdh, num_classes, conf_threshold=conf_th)
+            boxes, scores, class_ids = postprocess(output_data, ratio, dwdh, num_classes, conf_threshold=conf_th)
 
-        for box, score, cls in zip(boxes, scores, class_ids):
-            x1, y1, x2, y2 = box
-            coco_dt.append({
-                "image_id": img_id,
-                "category_id": int(cls),
-                "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)],
-                "score": float(score),
-            })
-
+            for box, score, cls in zip(boxes, scores, class_ids):
+                x1, y1, x2, y2 = box
+                coco_dt.append({
+                    "image_id": img_id,
+                    "category_id": int(cls),
+                    "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)],
+                    "score": float(score),
+                })
 
     # BLOK 5: DOĞRULUK (mAP) VE HIZ (FPS/GECİKME) RAPORLAMA
 
