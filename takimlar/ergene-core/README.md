@@ -1,10 +1,10 @@
 # ErgeneCore: FOD Detection on T3 Gemstone O1
 
-Havalimani pistlerinde yabancı nesne tespiti (Foreign Object Debris - FOD) için T3 Gemstone O1 kartında çalışan gerçek zamanlı nesne tespit sistemi.
+Havacılığın güvenliğini arttırmak ve otomasyon hale getirmek için T3 Gemstone O1 kartında çalışan pistlerde gerçek zamanlı FOD (yabancı madde) tespit sistemi.
 
 ## Problem ve kullanım senaryosu
 
-Havalimani pist ve taksi yollarında bulunan yabancı nesneler (vida, somun, tel, plastik parçalar, araç parçaları vb.) uçak motorlarına emilerek veya lastiklere zarar vererek ciddi güvenlik riskleri oluşturur. Mevcut denetim yöntemleri manuel veya büyük merkezi sistemler gerektirir. Bu proje, T3 Gemstone O1'in 4 TOPS'luk C7x/MMA hızlandırıcısını kullanarak, kamera görüntülerinden FOD nesnelerini gerçek zamanlı (30+ FPS) tespit eden, bulut bağlantısı gerektirmeyen, tamamen kart üzerinde çalışan bir çözüm sunar. Bu sayede mobil, düşük maliyetli ve anında dağıtılabilir pist denetim sistemleri mümkün hale gelir.
+Havalimanı'ndaki pist ve taksi yollarında bulunan yabancı maddeler (vida, somun, tel, plastik parçalar, araç parçaları vb.) uçak motorlarına emilerek veya lastiklere zarar vererek ciddi güvenlik riskleri oluşturur. Mevcut denetim yöntemleri manuel veya büyük merkezi sistemler gerektirir. Bu proje, T3 Gemstone O1'in 4 TOPS'luk C7x/MMA hızlandırıcısını kullanarak, kamera görüntülerinden FOD maddelerini gerçek zamanlı tespit eden, bulut bağlantısı gerektirmeyen, tamamen yerel ve kart üzerinde çalışan bir çözüm sunar. Bu sayede bulut bağlantısı olmayan ve taşınabilir düşük gecikmeli bir ürün ortaya çıkarır.
 
 ## Donanım düzeneği
 
