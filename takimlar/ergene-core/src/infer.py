@@ -1523,7 +1523,7 @@ def _tune_v4l2_uvc(dev_path):
     except OSError:
         return
     try:
-        for cid, val in ((0x009A0903, 0), (0x0098091C, 0), (0x0098090C, 0), (0x0098091A, 4400)):
+        for cid, val in ((0x009A0903, 0), (0x0098091C, 1), (0x0098090C, 1), (0x00980918, 1)):
             try:
                 set_ctrl(fd, cid, val)
             except OSError:
@@ -1548,7 +1548,7 @@ def _v4l2_device_index(cand):
     return None, None
 
 
-def open_video_source(source):
+def open_video_source(source, cam_width=640, cam_height=480, cam_fourcc="auto"):
     src_str = str(source).strip()
     video_exts = {".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v"}
     if src_str.lower() != "auto":
@@ -1598,9 +1598,15 @@ def open_video_source(source):
             if not cap.isOpened():
                 cap.release()
                 continue
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+            req_w = max(160, int(cam_width))
+            req_h = max(120, int(cam_height))
+            fourcc_str = str(cam_fourcc or "auto").strip().upper()
+            if fourcc_str in ("", "AUTO"):
+                fourcc_str = "YUYV" if (req_w <= 640 and req_h <= 480) else "MJPG"
+            if len(fourcc_str) == 4:
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc_str))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, req_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, req_h)
             cap.set(cv2.CAP_PROP_FPS, 30)
             if hasattr(cv2, "CAP_PROP_BUFFERSIZE"):
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -1618,9 +1624,12 @@ def open_video_source(source):
 
 
 class LatestCameraReader:
-    def __init__(self, cap, reopen_source=None):
+    def __init__(self, cap, reopen_source=None, cam_width=640, cam_height=480, cam_fourcc="auto"):
         self._cap = cap
         self._reopen_source = reopen_source
+        self._cam_width = int(cam_width)
+        self._cam_height = int(cam_height)
+        self._cam_fourcc = cam_fourcc
         self._cond = threading.Condition()
         self._frame = None
         self._seq = 0
@@ -1646,7 +1655,12 @@ class LatestCameraReader:
                         except Exception:
                             pass
                         self._cap = None
-                    new_cap, _ = open_video_source(self._reopen_source)
+                    new_cap, _ = open_video_source(
+                        self._reopen_source,
+                        cam_width=self._cam_width,
+                        cam_height=self._cam_height,
+                        cam_fourcc=self._cam_fourcc,
+                    )
                     if new_cap is not None:
                         self._cap = new_cap
                         fail_count = 0
@@ -1966,6 +1980,9 @@ def run_camera_demo(
     cores="auto",
     dual_zoom="auto",
     snapshot_dir="/tmp/ergene-fod-snapshots",
+    cam_width=640,
+    cam_height=480,
+    cam_fourcc="auto",
 ):
     classes = load_classes(classes_file)
     num_classes = len(classes)
@@ -1982,7 +1999,9 @@ def run_camera_demo(
     in1_name = sess1.get_inputs()[0].name if sess1 is not None else None
     output_names1 = [o.name for o in sess1.get_outputs()] if sess1 is not None else None
 
-    cap, resolved_cam = open_video_source(camera_src)
+    cap, resolved_cam = open_video_source(
+        camera_src, cam_width=cam_width, cam_height=cam_height, cam_fourcc=cam_fourcc
+    )
     if cap is None:
         sessions.clear()
         gc.collect()
@@ -2040,7 +2059,17 @@ def run_camera_demo(
         jpeg_encoder = AsyncJpegEncoder(web_state, quality=80)
 
     is_video_file = Path(str(resolved_cam)).is_file()
-    cam_reader = None if is_video_file else LatestCameraReader(cap, reopen_source=camera_src)
+    cam_reader = (
+        None
+        if is_video_file
+        else LatestCameraReader(
+            cap,
+            reopen_source=camera_src,
+            cam_width=cam_width,
+            cam_height=cam_height,
+            cam_fourcc=cam_fourcc,
+        )
+    )
     cam_seq = 0
     scratch_full = np.empty((target_hw[0], target_hw[1], 3), dtype=np.uint8)
     scratch_zoom = np.empty((target_hw[0], target_hw[1], 3), dtype=np.uint8)
@@ -2287,6 +2316,9 @@ def main():
     parser.add_argument("--cores", choices=["auto", "1", "2"], default="auto")
     parser.add_argument("--dual-zoom", choices=["auto", "on", "off"], default="auto")
     parser.add_argument("--snapshot-dir", default="/tmp/ergene-fod-snapshots")
+    parser.add_argument("--cam-width", type=int, default=640)
+    parser.add_argument("--cam-height", type=int, default=480)
+    parser.add_argument("--cam-fourcc", default="auto")
     parser.add_argument("--no-delegate", action="store_true")
     parser.add_argument("--cpu-only", action="store_true")
     args = parser.parse_args()
@@ -2311,6 +2343,9 @@ def main():
             cores=args.cores,
             dual_zoom=args.dual_zoom,
             snapshot_dir=args.snapshot_dir,
+            cam_width=args.cam_width,
+            cam_height=args.cam_height,
+            cam_fourcc=args.cam_fourcc,
         )
         return
 
