@@ -1609,7 +1609,7 @@ def open_video_source(source, cam_width=640, cam_height=480, cam_fourcc="auto"):
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, req_h)
             cap.set(cv2.CAP_PROP_FPS, 30)
             if hasattr(cv2, "CAP_PROP_BUFFERSIZE"):
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
             _tune_v4l2_uvc(real_dev)
             for _ in range(4):
                 ok, test_frame = cap.read()
