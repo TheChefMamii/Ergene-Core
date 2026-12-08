@@ -2024,6 +2024,7 @@ def run_camera_demo(
     dz_mode = str(dual_zoom).lower()
     use_zoom = (dz_mode == "on") or (dz_mode == "auto" and sess1 is not None)
     zoom_executor = ThreadPoolExecutor(max_workers=1) if (use_zoom and sess1 is not None) else None
+    display_infer_exec = ThreadPoolExecutor(max_workers=1) if (display and not use_zoom) else None
 
     provider_tag = "TIDL 2xC7x" if active_cores >= 2 else ("TIDL C7x" if active_provider == "TIDLExecutionProvider" else "ARM CPU")
     state_lock = threading.Lock()
@@ -2092,6 +2093,8 @@ def run_camera_demo(
     prev_frame_ts = None
     stream_fps_ema = 0.0
     infer_ms_ema = 0.0
+    pending_display_frame = None
+    user_quit = False
 
     try:
         while not stop_event.is_set():
@@ -2124,37 +2127,65 @@ def run_camera_demo(
 
             t0 = time.perf_counter()
             zoom_future = None
-            if crop_rect is not None and zoom_executor is not None and sess1 is not None:
-                cx1, cy1, cx2, cy2 = crop_rect
-                zoom_roi = frame[cy1:cy2, cx1:cx2]
-                zoom_future = zoom_executor.submit(
+            full_dets = None
+            c7x_ms0 = None
+            if crop_rect is None and zoom_executor is None and display_infer_exec is not None:
+                infer_future = display_infer_exec.submit(
                     _run_single_infer,
-                    sess1,
-                    in1_name,
-                    output_names1,
-                    zoom_roi,
+                    sess0,
+                    input_name,
+                    output_names0,
+                    frame,
                     target_hw,
                     layout,
                     dtype,
                     num_classes,
                     low_thresh,
                     enhance_lowlight,
-                    scratch_zoom,
+                    scratch_full,
                 )
+                if pending_display_frame is not None and display:
+                    try:
+                        cv2.imshow("ErgeneCore FOD Edge AI", pending_display_frame)
+                        if (cv2.waitKey(1) & 0xFF) == ord("q"):
+                            user_quit = True
+                    except cv2.error:
+                        display = False
+                full_dets, c7x_ms0 = infer_future.result()
+                if user_quit:
+                    break
+            else:
+                if crop_rect is not None and zoom_executor is not None and sess1 is not None:
+                    cx1, cy1, cx2, cy2 = crop_rect
+                    zoom_roi = frame[cy1:cy2, cx1:cx2]
+                    zoom_future = zoom_executor.submit(
+                        _run_single_infer,
+                        sess1,
+                        in1_name,
+                        output_names1,
+                        zoom_roi,
+                        target_hw,
+                        layout,
+                        dtype,
+                        num_classes,
+                        low_thresh,
+                        enhance_lowlight,
+                        scratch_zoom,
+                    )
 
-            full_dets, c7x_ms0 = _run_single_infer(
-                sess0,
-                input_name,
-                output_names0,
-                frame,
-                target_hw,
-                layout,
-                dtype,
-                num_classes,
-                low_thresh,
-                enhance_lowlight,
-                scratch_full,
-            )
+                full_dets, c7x_ms0 = _run_single_infer(
+                    sess0,
+                    input_name,
+                    output_names0,
+                    frame,
+                    target_hw,
+                    layout,
+                    dtype,
+                    num_classes,
+                    low_thresh,
+                    enhance_lowlight,
+                    scratch_full,
+                )
 
             c7x_ms1 = None
             zoom_dets = None
@@ -2258,12 +2289,15 @@ def run_camera_demo(
                 writer.write(frame)
 
             if display:
-                try:
-                    cv2.imshow("ErgeneCore FOD Edge AI", frame)
-                    if (cv2.waitKey(1) & 0xFF) == ord("q"):
-                        break
-                except cv2.error:
-                    display = False
+                if display_infer_exec is not None and crop_rect is None:
+                    pending_display_frame = frame
+                else:
+                    try:
+                        cv2.imshow("ErgeneCore FOD Edge AI", frame)
+                        if (cv2.waitKey(1) & 0xFF) == ord("q"):
+                            break
+                    except cv2.error:
+                        display = False
 
             if frame_idx % 30 == 0 or len(confirmed) > 0:
                 summary = [f"{x['class_name']}@{x['sector_code']}:{x['risk_tier']}({x['score']:.2f})" for x in telemetry_list]
@@ -2283,6 +2317,8 @@ def run_camera_demo(
         imu_monitor.stop()
         if zoom_executor is not None:
             zoom_executor.shutdown(wait=True)
+        if display_infer_exec is not None:
+            display_infer_exec.shutdown(wait=True)
         if cam_reader is not None:
             cam_reader.stop()
         else:
