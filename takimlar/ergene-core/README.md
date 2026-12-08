@@ -51,19 +51,17 @@ sudo python3 olcum/calistir.py --takim ergene-core
 
 ## Sonuçlar
 
-300 görüntülük sızıntısız FOD-A test seti (`test-seti/`) üzerinde doğrulama ve TI `edgeai-tidl-tools 11_00_06_00` (`AM67A`, `1` alt grafik, `270/270` düğüm C7x+MMA üzerinde, `0` CPU fallback, `3.21 GMAC`, ~26.9 MB model + artifact) sonuçları aşağıdadır:
+300 görüntülük sızıntısız FOD-A test seti (`test-seti/`) üzerinde gerçek **T3 Gemstone O1 (`TI AM67A / J722S`, `t3-gem-o1-edgeai 11.0`, `SDK 11_00_00`)** donanım ölçümleri ve TI `edgeai-tidl-tools 11_00_06_00` (`1` alt grafik, `270/270` düğüm C7x+MMA üzerinde, `0` CPU fallback, `3.21 GMAC`, ~26.9 MB model + artifact) sonuçları aşağıdadır:
 
-| Metrik | TI AM67A TIDL (INT8 + 16-bit) | ONNX Runtime CPU (FP32 referans) |
-|---|---|---|
-| `mAP@0.5` | `0.6229` | `0.6242` (`degerlendir.sh`) / `0.6268` |
-| `mAP@0.5:0.95` | `0.5176` | `0.5207` (`degerlendir.sh`) / `0.5251` |
-| `AR@100` | — | `0.6010` |
-| `FPS` | Kart ölçümü bekleniyor (O1 üzerinde `olcum/calistir.py` çalıştırılacak) | `28.2 FPS` (x86-64 geliştirme PC) |
-| `Gecikme ortalama / p95 (ms)` | Kart ölçümü bekleniyor (`c7x_ort_ms` dahil) | `35.5 / 58.1 ms` |
+| Çalışma Modu (T3 Gemstone O1 Donanımı) | `mAP@0.5` | `mAP@0.5:0.95` | `AR@100` | `FPS` | Gecikme ort / p95 (ms) | Saf C7x (`c7x_ort_ms`) | Hızlanma |
+|---|---|---|---|---|---|---|---|
+| **Çift C7x+MMA (`c7x_1 + c7x_2`, 4 TOPS — Resmi `calistir.py`)** | **`0.6229`** | **`0.5176`** | **`0.5798`** | **`111.7 FPS`** | **`14.7 / 16.5 ms`** | **`12.42 ms`** | **`93.1×`** |
+| **Tek C7x+MMA (`c7x_1`, 2 TOPS — `--cores 1`)** | `0.6229` | `0.5176` | `0.5798` | `72.7 FPS` | `13.8 / 14.9 ms` | `11.89 ms` | `60.6×` |
+| **ARM Cortex-A53 CPU (FP32 — `--cpu-only`)** | `0.6308` | `0.5266` | `0.6046` | `1.2 FPS` | `842.1 / 1792.0 ms` | — | `1.0×` |
 
-- **Niceleme kaybı (FP32 → AM67A INT8+16-bit):** `mAP@0.5` yalnızca `-0.0039` (`%99.4` doğruluk korunumu).
-- **Tam-graf C7x aktarımı:** `uint8` giriş katmanı ve tespit başı 16-bit karma hassasiyeti sayesinde tüm graph (`270/270` düğüm) tek alt-grafta (`subgraph_0`) donanıma derlenmiştir.
-- T3 Gemstone O1 donanımı üzerindeki gerçek `TIDLExecutionProvider` FPS, gecikme ve `c7x_ort_ms` değerleri kart üzerinde `sudo python3 olcum/calistir.py --takim ergene-core` koşumuyla tabloya işlenecektir.
+- **Niceleme ve hızlanma dengesi (O1 ARM FP32 → AM67A INT8+16-bit):** `mAP@0.5` yalnızca `-0.0079` (`%98.7` doğruluk korunumu) farkla **93.1× daha yüksek iş hacmi** (`1.2 FPS → 111.7 FPS`) ve **57.3× daha düşük ortalama gecikme** (`842.1 ms → 14.7 ms`) elde edilmiştir.
+- **Tam-graf C7x aktarımı ve bellek güvenliği:** `uint8` giriş katmanı ve tespit başı 16-bit karma hassasiyeti sayesinde tüm graf (`270/270` düğüm) tek alt-grafta (`subgraph_0`) donanıma derlenmiştir (`0` CPU fallback; resmi jüri koşumunda `DDR_SHARED_MEM: 16 alloc / 16 free`, `0` bellek sızıntısı, toplam `7.41 sn`).
+- **Çift C7x çekirdek ölçeklenmesi:** Tek C7x (`72.7 FPS`) yerine çift C7x paralel oturum (`111.7 FPS`) kullanılarak donanım üzerinde **+%53.6** gerçek ek performans kazanımı doğrulanmıştır.
 
 ## Demo videosu
 
