@@ -104,7 +104,7 @@ a.snap-link{color:rgb(96,165,250);text-decoration:none;font-weight:600;}
   <div>
     <div class="card">
       <h2 style="margin:0 0 10px 0;">ErgeneCore · T3 Gemstone O1 Canli FOD Radar</h2>
-      <img src="/stream.mjpg" alt="Canli Akis">
+      <img id="stream" src="/stream.mjpg" alt="Canli Akis" onerror="setTimeout(()=>{this.src='/stream.mjpg?t='+Date.now()},700)">
     </div>
     <div class="card">
       <h3>Kalici Yakalama Gecmisi (Son Tespitler)</h3>
@@ -147,10 +147,18 @@ a.snap-link{color:rgb(96,165,250);text-decoration:none;font-weight:600;}
 <script>
 const labels = {CLEAR:"PIST TEMIZ (CLEAR)",CAUTION_HIGH:"DIKKAT · YUKSEK RISK",CLOSED_CRITICAL:"ALARM · PIST KAPALI (KRITIK FOD)"};
 const secNames = {"A1":"SOL-UZAK","A2":"ORTA-UZAK","A3":"SAG-UZAK","B1":"SOL-ORTA","B2":"ORTA-ORTA","B3":"SAG-ORTA","C1":"SOL-YAKIN","C2":"ORTA-YAKIN","C3":"SAG-YAKIN"};
+let streamDown = false;
+let lastFrame = -1;
 async function poll(){
   try{
     const r = await fetch("/api/status");
     const d = await r.json();
+    const curFrame = d.frame_idx || 0;
+    if(streamDown || (lastFrame >= 0 && curFrame < lastFrame)){
+      document.getElementById("stream").src = "/stream.mjpg?t=" + Date.now();
+      streamDown = false;
+    }
+    lastFrame = curFrame;
     const b = document.getElementById("banner");
     b.className = "banner " + d.runway_status;
     b.textContent = labels[d.runway_status] || d.runway_status;
@@ -186,7 +194,7 @@ async function poll(){
     document.getElementById("events").innerHTML = (d.recent_events || []).slice(0, 15).map(e =>
       "<tr><td>" + e.time_str + "</td><td>ID-" + e.track_id + "</td><td>" + e.class_name + "</td><td>" + e.sector + "</td><td class='t-" + e.risk_tier + "'>" + e.risk_tier + "</td><td>" + e.dwell_sec.toFixed(1) + "s</td><td>" + (e.snapshot_url ? ("<a class='snap-link' href='" + e.snapshot_url + "' target='_blank'>Kanit</a>") : "-") + "</td></tr>"
     ).join("");
-  }catch(e){}
+  }catch(e){streamDown = true;}
 }
 setInterval(poll, 400);
 poll();
@@ -694,7 +702,9 @@ class FODTracker:
         self.next_id = 1
         self.tracks = []
 
-    def _match_stage(self, indices, boxes, scores, class_ids, iou_thr, matched_tracks, now, diag, imu_shaking, same_class=True):
+    def _match_stage(
+        self, indices, boxes, scores, class_ids, iou_thr, matched_tracks, now, diag, imu_shaking, same_class=True, is_low_stage=False
+    ):
         matched_dets = set()
         for det_idx in indices:
             box = boxes[det_idx].astype(np.float32)
@@ -731,8 +741,13 @@ class FODTracker:
                 trk["class_id"] = max(votes, key=votes.get)
                 trk["hits"] += 1
                 trk["misses"] = 0
+                trk["low_hits"] = (trk.get("low_hits", 0) + 1) if is_low_stage else 0
                 trk["last_seen_ts"] = now
-                trk["confirmed"] = trk["hits"] >= self.min_hits
+                if not trk["confirmed"] and trk["hits"] >= self.min_hits:
+                    trk["confirmed"] = True
+                    if trk["track_id"] == 0:
+                        trk["track_id"] = self.next_id
+                        self.next_id += 1
                 if not imu_shaking:
                     trk["state"] = "STATIONARY" if trk["norm_speed"] < 0.035 else "MOVING"
                 trk["dwell_sec"] = round(max(0.0, now - trk["first_seen_ts"]), 1)
@@ -751,27 +766,29 @@ class FODTracker:
         low_indices = [int(i) for i in order if self.low_thresh <= scores_arr[i] < self.high_thresh]
 
         matched_high = self._match_stage(
-            high_indices, boxes, scores_arr, class_ids, 0.30, matched_tracks, now, diag, imu_shaking, same_class=True
+            high_indices, boxes, scores_arr, class_ids, 0.30, matched_tracks, now, diag, imu_shaking, same_class=True, is_low_stage=False
         )
         rem_high = [i for i in high_indices if i not in matched_high]
         if rem_high:
             matched_high |= self._match_stage(
-                rem_high, boxes, scores_arr, class_ids, 0.65, matched_tracks, now, diag, imu_shaking, same_class=False
+                rem_high, boxes, scores_arr, class_ids, 0.65, matched_tracks, now, diag, imu_shaking, same_class=False, is_low_stage=False
             )
 
         matched_low = self._match_stage(
-            low_indices, boxes, scores_arr, class_ids, 0.35, matched_tracks, now, diag, imu_shaking, same_class=True
+            low_indices, boxes, scores_arr, class_ids, 0.35, matched_tracks, now, diag, imu_shaking, same_class=True, is_low_stage=True
         )
         rem_low = [i for i in low_indices if i not in matched_low]
         if rem_low:
             self._match_stage(
-                rem_low, boxes, scores_arr, class_ids, 0.70, matched_tracks, now, diag, imu_shaking, same_class=False
+                rem_low, boxes, scores_arr, class_ids, 0.70, matched_tracks, now, diag, imu_shaking, same_class=False, is_low_stage=True
             )
 
         surviving = []
         for trk_idx, trk in enumerate(self.tracks):
             if trk_idx not in matched_tracks:
                 trk["misses"] += 1
+            if trk.get("low_hits", 0) > 8 or trk["score"] < self.high_thresh * 0.80:
+                trk["misses"] = self.max_age + 1
             if trk["misses"] <= self.max_age:
                 surviving.append(trk)
 
@@ -780,9 +797,14 @@ class FODTracker:
                 box = boxes[det_idx].astype(np.float32)
                 cid = int(class_ids[det_idx])
                 sc = float(scores_arr[det_idx])
+                confirmed_now = self.min_hits <= 1
+                tid = 0
+                if confirmed_now:
+                    tid = self.next_id
+                    self.next_id += 1
                 surviving.append(
                     {
-                        "track_id": self.next_id,
+                        "track_id": tid,
                         "box": box,
                         "prev_center": box_center(box),
                         "norm_speed": 0.0,
@@ -794,12 +816,12 @@ class FODTracker:
                         "class_id": cid,
                         "class_votes": {cid: sc},
                         "hits": 1,
+                        "low_hits": 0,
                         "misses": 0,
-                        "confirmed": self.min_hits <= 1,
+                        "confirmed": confirmed_now,
                         "snapshot_saved": False,
                     }
                 )
-                self.next_id += 1
 
         self.tracks = surviving
         return [t for t in self.tracks if t["confirmed"]]
@@ -1486,6 +1508,46 @@ class ICM20948Monitor:
             self._fd = -1
 
 
+def _tune_v4l2_uvc(dev_path):
+    if platform.system() != "Linux" or not dev_path or not Path(dev_path).exists():
+        return
+    VIDIOC_S_CTRL = 0xC008561C
+
+    def set_ctrl(fd, cid, val):
+        buf = bytearray(8)
+        struct.pack_into("Ii", buf, 0, cid, int(val))
+        fcntl.ioctl(fd, VIDIOC_S_CTRL, buf)
+
+    try:
+        fd = os.open(str(dev_path), os.O_RDWR)
+    except OSError:
+        return
+    try:
+        for cid, val in ((0x009A0903, 0), (0x0098091C, 0), (0x0098090C, 0), (0x0098091A, 4400)):
+            try:
+                set_ctrl(fd, cid, val)
+            except OSError:
+                pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _v4l2_device_index(cand):
+    if isinstance(cand, int):
+        return cand, f"/dev/video{cand}"
+    s = str(cand)
+    if s.startswith("/dev/"):
+        real_dev = os.path.realpath(s)
+        base = os.path.basename(real_dev)
+        if base.startswith("video") and base[len("video"):].isdigit():
+            return int(base[len("video"):]), real_dev
+        return None, real_dev
+    return None, None
+
+
 def open_video_source(source):
     src_str = str(source).strip()
     video_exts = {".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v"}
@@ -1522,10 +1584,13 @@ def open_video_source(source):
             candidates.append(item)
 
     for cand in candidates:
+        if isinstance(cand, str) and cand.startswith("/dev/") and not Path(cand).exists():
+            continue
         cap = None
         try:
-            if hasattr(cv2, "CAP_V4L2"):
-                cap = cv2.VideoCapture(cand, cv2.CAP_V4L2)
+            v4l2_idx, real_dev = _v4l2_device_index(cand)
+            if hasattr(cv2, "CAP_V4L2") and v4l2_idx is not None:
+                cap = cv2.VideoCapture(v4l2_idx, cv2.CAP_V4L2)
             if cap is None or not cap.isOpened():
                 if cap is not None:
                     cap.release()
@@ -1533,13 +1598,14 @@ def open_video_source(source):
             if not cap.isOpened():
                 cap.release()
                 continue
-            if hasattr(cv2, "CAP_PROP_BUFFERSIZE"):
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
             cap.set(cv2.CAP_PROP_FPS, 30)
-            for _ in range(3):
+            if hasattr(cv2, "CAP_PROP_BUFFERSIZE"):
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            _tune_v4l2_uvc(real_dev)
+            for _ in range(4):
                 ok, test_frame = cap.read()
                 if ok and test_frame is not None and test_frame.size > 0:
                     return cap, str(cand)
