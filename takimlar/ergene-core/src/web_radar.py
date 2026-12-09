@@ -1,5 +1,7 @@
 import collections
 import json
+import queue
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -21,6 +23,11 @@ DASHBOARD_HTML = """<!doctype html>
 body{margin:0;padding:16px;font-family:system-ui,sans-serif;background:rgb(14,18,26);color:rgb(236,240,248);}
 .wrap{max-width:1320px;margin:0 auto;display:grid;grid-template-columns:1.65fr 1fr;gap:16px;}
 .card{background:rgb(23,29,41);border:1px solid rgb(44,54,74);border-radius:10px;padding:14px;margin-bottom:14px;}
+.hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px 0;}
+.hdr h2{margin:0;font-size:19px;}
+.conn{font-size:11px;font-weight:700;padding:4px 9px;border-radius:999px;letter-spacing:0.4px;}
+.conn-ok{background:rgb(19,88,52);color:rgb(212,252,226);}
+.conn-err{background:rgb(153,27,27);color:rgb(254,226,226);}
 .banner{padding:12px 16px;border-radius:8px;font-weight:700;font-size:18px;margin-bottom:12px;text-align:center;}
 .CLEAR{background:rgb(19,88,52);color:rgb(212,252,226);}
 .CAUTION_HIGH{background:rgb(146,84,12);color:rgb(255,238,205);}
@@ -39,6 +46,7 @@ h3{margin:12px 0 6px 0;font-size:14px;color:rgb(191,219,254);text-transform:uppe
 .sector-cell.s-MODERATE{background:rgb(113,63,18);border-color:rgb(250,204,21);color:rgb(254,249,195);font-weight:700;}
 table{width:100%;border-collapse:collapse;font-size:12px;}
 th,td{padding:6px 5px;border-bottom:1px solid rgb(40,49,68);text-align:left;}
+.empty-row{color:rgb(148,163,184);text-align:center;font-style:italic;}
 .t-CRITICAL{color:rgb(248,113,113);font-weight:700;}
 .t-HIGH{color:rgb(251,146,60);font-weight:700;}
 .t-MODERATE{color:rgb(250,204,21);font-weight:700;}
@@ -51,7 +59,10 @@ a.snap-link{color:rgb(96,165,250);text-decoration:none;font-weight:600;}
 <div class="wrap">
   <div>
     <div class="card">
-      <h2 style="margin:0 0 10px 0;">ErgeneCore · T3 Gemstone O1 Canli FOD Radar</h2>
+      <div class="hdr">
+        <h2>ErgeneCore · T3 Gemstone O1 Canli FOD Radar</h2>
+        <span id="conn" class="conn conn-ok">CANLI</span>
+      </div>
       <img id="stream" src="/stream.mjpg" alt="Canli Akis" onerror="setTimeout(()=>{this.src='/stream.mjpg?t='+Date.now()},700)">
     </div>
     <div class="card">
@@ -95,12 +106,18 @@ a.snap-link{color:rgb(96,165,250);text-decoration:none;font-weight:600;}
 <script>
 const labels = {CLEAR:"PIST TEMIZ (CLEAR)",CAUTION_HIGH:"DIKKAT · YUKSEK RISK",CLOSED_CRITICAL:"ALARM · PIST KAPALI (KRITIK FOD)"};
 const secNames = {"A1":"SOL-UZAK","A2":"ORTA-UZAK","A3":"SAG-UZAK","B1":"SOL-ORTA","B2":"ORTA-ORTA","B3":"SAG-ORTA","C1":"SOL-YAKIN","C2":"ORTA-YAKIN","C3":"SAG-YAKIN"};
+const tierClass = {CRITICAL:"CRITICAL",HIGH:"HIGH",MODERATE:"MODERATE"};
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 let streamDown = false;
 let lastFrame = -1;
 async function poll(){
+  const connEl = document.getElementById("conn");
   try{
     const r = await fetch("/api/status");
+    if(!r.ok) throw new Error("http");
     const d = await r.json();
+    connEl.textContent = "CANLI";
+    connEl.className = "conn conn-ok";
     const curFrame = d.frame_idx || 0;
     if(streamDown || (lastFrame >= 0 && curFrame < lastFrame)){
       document.getElementById("stream").src = "/stream.mjpg?t=" + Date.now();
@@ -108,8 +125,9 @@ async function poll(){
     }
     lastFrame = curFrame;
     const b = document.getElementById("banner");
-    b.className = "banner " + d.runway_status;
-    b.textContent = labels[d.runway_status] || d.runway_status;
+    const stKey = ["CLEAR","CAUTION_HIGH","CLOSED_CRITICAL"].includes(d.runway_status) ? d.runway_status : "CLEAR";
+    b.className = "banner " + stKey;
+    b.textContent = labels[d.runway_status] || d.runway_status || "CLEAR";
     document.getElementById("fps").textContent = (d.fps || 0).toFixed(1) + " FPS";
     document.getElementById("cap").textContent = "Kapasite: " + (d.npu_fps_cap || 0).toFixed(0) + " FPS";
     document.getElementById("lat").textContent = (d.latency_ms || 0).toFixed(1) + " ms";
@@ -132,17 +150,27 @@ async function poll(){
     for(const code in secNames){
       const el = document.getElementById("sec-" + code);
       if(!el) continue;
-      const tier = secMap[code] || "";
+      const tier = tierClass[secMap[code]] || "";
       el.className = "sector-cell" + (tier ? (" s-" + tier) : "");
       el.textContent = code + " · " + secNames[code] + (tier ? (" [" + tier + "]") : "");
     }
-    document.getElementById("rows").innerHTML = (d.confirmed_fod || []).map(x =>
-      "<tr><td>ID-" + x.track_id + "</td><td>" + x.class_name + "</td><td>" + (x.sector || "-") + "</td><td class='t-" + x.risk_tier + "'>" + x.risk_tier + "</td><td>" + x.state + "</td><td>" + x.score.toFixed(2) + "</td><td>" + x.dwell_sec.toFixed(1) + "s</td></tr>"
-    ).join("");
-    document.getElementById("events").innerHTML = (d.recent_events || []).slice(0, 15).map(e =>
-      "<tr><td>" + e.time_str + "</td><td>ID-" + e.track_id + "</td><td>" + e.class_name + "</td><td>" + e.sector + "</td><td class='t-" + e.risk_tier + "'>" + e.risk_tier + "</td><td>" + e.dwell_sec.toFixed(1) + "s</td><td>" + (e.snapshot_url ? ("<a class='snap-link' href='" + e.snapshot_url + "' target='_blank'>Kanit</a>") : "-") + "</td></tr>"
-    ).join("");
-  }catch(e){streamDown = true;}
+    const fodRows = d.confirmed_fod || [];
+    document.getElementById("rows").innerHTML = fodRows.length ? fodRows.map(x => {
+      const rt = tierClass[x.risk_tier] || "MODERATE";
+      return "<tr><td>ID-" + esc(x.track_id) + "</td><td>" + esc(x.class_name) + "</td><td>" + esc(x.sector || "-") + "</td><td class='t-" + rt + "'>" + rt + "</td><td>" + esc(x.state) + "</td><td>" + Number(x.score || 0).toFixed(2) + "</td><td>" + Number(x.dwell_sec || 0).toFixed(1) + "s</td></tr>";
+    }).join("") : "<tr><td colspan='7' class='empty-row'>Aktif FOD yok</td></tr>";
+    const evRows = (d.recent_events || []).slice(0, 15);
+    document.getElementById("events").innerHTML = evRows.length ? evRows.map(e => {
+      const rt = tierClass[e.risk_tier] || "MODERATE";
+      const snapOk = typeof e.snapshot_url === "string" && e.snapshot_url.startsWith("/snapshots/");
+      const snapCell = snapOk ? ("<a class='snap-link' href='" + esc(e.snapshot_url) + "' target='_blank'>Kanit</a>") : "-";
+      return "<tr><td>" + esc(e.time_str) + "</td><td>ID-" + esc(e.track_id) + "</td><td>" + esc(e.class_name) + "</td><td>" + esc(e.sector) + "</td><td class='t-" + rt + "'>" + rt + "</td><td>" + Number(e.dwell_sec || 0).toFixed(1) + "s</td><td>" + snapCell + "</td></tr>";
+    }).join("") : "<tr><td colspan='7' class='empty-row'>Henuz kayitli olay yok</td></tr>";
+  }catch(e){
+    streamDown = true;
+    connEl.textContent = "BAGLANTI KESILDI";
+    connEl.className = "conn conn-err";
+  }
 }
 setInterval(poll, 400);
 poll();
@@ -152,17 +180,81 @@ poll();
 """
 
 
+class AsyncSnapshotWriter:
+    def __init__(self, snapshot_dir, max_snapshots, rec_lock):
+        self._dir = Path(snapshot_dir)
+        self._max_snapshots = max(1, int(max_snapshots))
+        self._rec_lock = rec_lock
+        self._params = [int(cv2.IMWRITE_JPEG_QUALITY), 85]
+        self._queue = queue.Queue(maxsize=4)
+        self._stopped = False
+        try:
+            existing = sorted(self._dir.glob("*.jpg"), key=lambda p: p.stat().st_mtime)
+        except OSError:
+            existing = []
+        self._saved_files = collections.deque(existing)
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def submit(self, fpath, frame_copy, rec, snapshot_url):
+        if self._stopped:
+            return False
+        try:
+            self._queue.put_nowait((fpath, frame_copy, rec, snapshot_url))
+            return True
+        except queue.Full:
+            return False
+
+    def _loop(self):
+        while not self._stopped:
+            try:
+                item = self._queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if item is None:
+                break
+            fpath, frm, rec, snapshot_url = item
+            try:
+                ok_save = cv2.imwrite(str(fpath), frm, self._params)
+                if ok_save:
+                    with self._rec_lock:
+                        rec["snapshot_url"] = snapshot_url
+                    self._saved_files.append(fpath)
+                    while len(self._saved_files) > self._max_snapshots:
+                        oldest = self._saved_files.popleft()
+                        try:
+                            oldest.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+            except (OSError, cv2.error):
+                pass
+
+    def stop(self):
+        if self._stopped:
+            return
+        self._stopped = True
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
+        self._thread.join(timeout=1.5)
+
+
 class IncidentManager:
     def __init__(self, snapshot_dir="/tmp/ergene-fod-snapshots", max_events=50, max_snapshots=20):
         self.snapshot_dir = Path(snapshot_dir) if snapshot_dir else None
         self.max_events = int(max_events)
         self.max_snapshots = int(max_snapshots)
+        self.max_tracks = max(200, self.max_events * 4)
         self.events = collections.deque(maxlen=self.max_events)
-        self.by_track = {}
+        self.by_track = collections.OrderedDict()
         self.next_event_id = 1
+        self._rec_lock = threading.Lock()
+        self._snap_writer = None
         if self.snapshot_dir is not None:
             try:
                 self.snapshot_dir.mkdir(parents=True, exist_ok=True)
+                self._snap_writer = AsyncSnapshotWriter(self.snapshot_dir, self.max_snapshots, self._rec_lock)
             except OSError:
                 self.snapshot_dir = None
 
@@ -180,35 +272,39 @@ class IncidentManager:
             if prev_tier is None or tier_rank[tier] > tier_rank[prev_tier]:
                 active_sectors[sec_code] = tier
 
-            rec = self.by_track.get(tid)
-            if rec is None:
-                rec = {
-                    "event_id": self.next_event_id,
-                    "track_id": tid,
-                    "time_str": time.strftime("%H:%M:%S"),
-                    "class_name": cname,
-                    "risk_tier": tier,
-                    "sector": f"{sec_code} ({sec_label})",
-                    "sector_code": sec_code,
-                    "score": round(float(trk["score"]), 3),
-                    "dwell_sec": float(trk["dwell_sec"]),
-                    "state": trk["state"],
-                    "snapshot_url": None,
-                }
-                self.next_event_id += 1
-                self.by_track[tid] = rec
-                self.events.appendleft(rec)
-            else:
-                rec["class_name"] = cname
-                rec["risk_tier"] = tier
-                rec["sector"] = f"{sec_code} ({sec_label})"
-                rec["sector_code"] = sec_code
-                rec["score"] = round(float(trk["score"]), 3)
-                rec["dwell_sec"] = float(trk["dwell_sec"])
-                rec["state"] = trk["state"]
+            with self._rec_lock:
+                rec = self.by_track.get(tid)
+                if rec is None:
+                    rec = {
+                        "event_id": self.next_event_id,
+                        "track_id": tid,
+                        "time_str": time.strftime("%H:%M:%S"),
+                        "class_name": cname,
+                        "risk_tier": tier,
+                        "sector": f"{sec_code} ({sec_label})",
+                        "sector_code": sec_code,
+                        "score": round(float(trk["score"]), 3),
+                        "dwell_sec": float(trk["dwell_sec"]),
+                        "state": trk["state"],
+                        "snapshot_url": None,
+                    }
+                    self.next_event_id += 1
+                    self.by_track[tid] = rec
+                    while len(self.by_track) > self.max_tracks:
+                        self.by_track.popitem(last=False)
+                    self.events.appendleft(rec)
+                else:
+                    rec["class_name"] = cname
+                    rec["risk_tier"] = tier
+                    rec["sector"] = f"{sec_code} ({sec_label})"
+                    rec["sector_code"] = sec_code
+                    rec["score"] = round(float(trk["score"]), 3)
+                    rec["dwell_sec"] = float(trk["dwell_sec"])
+                    rec["state"] = trk["state"]
+                    self.by_track.move_to_end(tid)
 
             if (
-                self.snapshot_dir is not None
+                self._snap_writer is not None
                 and tier in ("CRITICAL", "HIGH")
                 and trk["state"] == "STATIONARY"
                 and not imu_shaking
@@ -216,17 +312,8 @@ class IncidentManager:
             ):
                 fname = f"fod_id{tid}_{int(time.time())}.jpg"
                 fpath = self.snapshot_dir / fname
-                try:
-                    ok_save = cv2.imwrite(str(fpath), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-                    if ok_save:
-                        trk["snapshot_saved"] = True
-                        rec["snapshot_url"] = f"/snapshots/{fname}"
-                        snaps = sorted(self.snapshot_dir.glob("*.jpg"), key=lambda p: p.stat().st_mtime)
-                        while len(snaps) > self.max_snapshots:
-                            oldest = snaps.pop(0)
-                            oldest.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                if self._snap_writer.submit(fpath, frame.copy(), rec, f"/snapshots/{fname}"):
+                    trk["snapshot_saved"] = True
 
             telemetry_list.append(
                 {
@@ -244,10 +331,12 @@ class IncidentManager:
         return telemetry_list, active_sectors
 
     def snapshot_events(self):
-        return list(self.events)
+        with self._rec_lock:
+            return [dict(e) for e in self.events]
 
     def stop(self):
-        pass
+        if self._snap_writer is not None:
+            self._snap_writer.stop()
 
 
 class AsyncJpegEncoder:
@@ -300,44 +389,46 @@ class AsyncJpegEncoder:
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    block_on_close = False
 
 
 def start_web_server(port, state):
+    _sock_errors = (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout, OSError)
+
     class RadarHandler(BaseHTTPRequestHandler):
+        timeout = 3.0
+
         def log_message(self, format, *args):
             return
+
+        def _send_bytes(self, code, content_type, body, cache_control=None):
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                if cache_control:
+                    self.send_header("Cache-Control", cache_control)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except _sock_errors:
+                pass
 
         def do_GET(self):
             req_path = self.path.split("?", 1)[0]
             if req_path == "/" or req_path == "/index.html":
-                body = DASHBOARD_HTML.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_bytes(200, "text/html; charset=utf-8", DASHBOARD_HTML.encode("utf-8"))
                 return
 
             if req_path == "/api/status":
                 with state["lock"]:
                     payload = json.dumps(state["status"], ensure_ascii=False).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+                self._send_bytes(200, "application/json; charset=utf-8", payload, cache_control="no-store")
                 return
 
             if req_path == "/api/events":
                 with state["lock"]:
                     payload = json.dumps(state["events"], ensure_ascii=False).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+                self._send_bytes(200, "application/json; charset=utf-8", payload, cache_control="no-store")
                 return
 
             if req_path.startswith("/snapshots/"):
@@ -347,22 +438,23 @@ def start_web_server(port, state):
                     fpath = Path(snap_dir) / fname
                     if fpath.is_file():
                         data = fpath.read_bytes()
-                        self.send_response(200)
-                        self.send_header("Content-Type", "image/jpeg")
-                        self.send_header("Cache-Control", "no-store")
-                        self.send_header("Content-Length", str(len(data)))
-                        self.end_headers()
-                        self.wfile.write(data)
+                        self._send_bytes(200, "image/jpeg", data, cache_control="no-store")
                         return
-                self.send_response(404)
-                self.end_headers()
+                try:
+                    self.send_response(404)
+                    self.end_headers()
+                except _sock_errors:
+                    pass
                 return
 
             if req_path == "/stream.mjpg":
-                self.send_response(200)
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                except _sock_errors:
+                    return
                 with state["cond"]:
                     state["stream_clients"] += 1
                 try:
@@ -386,15 +478,18 @@ def start_web_server(port, state):
                             self.wfile.write(jpg)
                             self.wfile.write(b"\r\n")
                             self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, OSError):
+                except _sock_errors:
                     return
                 finally:
                     with state["cond"]:
                         state["stream_clients"] = max(0, state["stream_clients"] - 1)
                 return
 
-            self.send_response(404)
-            self.end_headers()
+            try:
+                self.send_response(404)
+                self.end_headers()
+            except _sock_errors:
+                pass
 
     server = ThreadedHTTPServer(("0.0.0.0", int(port)), RadarHandler)
     actual_port = server.server_address[1]
