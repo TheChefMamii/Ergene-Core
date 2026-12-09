@@ -54,6 +54,18 @@ def _v4l2_device_index(cand):
     return None, None
 
 
+def _decode_fourcc(fourcc_val):
+    try:
+        iv = int(round(float(fourcc_val)))
+        if iv <= 0:
+            return "AUTO"
+        chars = [chr((iv >> (8 * i)) & 0xFF) for i in range(4)]
+        txt = "".join(c if 32 <= ord(c) < 127 else "?" for c in chars).strip()
+        return txt or "AUTO"
+    except Exception:
+        return "AUTO"
+
+
 def open_video_source(source, cam_width=640, cam_height=480, cam_fourcc="auto"):
     src_str = str(source).strip()
     video_exts = {".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v"}
@@ -116,10 +128,20 @@ def open_video_source(source, cam_width=640, cam_height=480, cam_fourcc="auto"):
             cap.set(cv2.CAP_PROP_FPS, 30)
             if hasattr(cv2, "CAP_PROP_BUFFERSIZE"):
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
+            if len(fourcc_str) == 4 and _decode_fourcc(cap.get(cv2.CAP_PROP_FOURCC)) != fourcc_str:
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc_str))
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, req_w)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, req_h)
+                cap.set(cv2.CAP_PROP_FPS, 30)
             _tune_v4l2_uvc(real_dev)
             for _ in range(4):
                 ok, test_frame = cap.read()
                 if ok and test_frame is not None and test_frame.size > 0:
+                    act_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or test_frame.shape[1])
+                    act_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or test_frame.shape[0])
+                    act_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+                    act_fourcc = _decode_fourcc(cap.get(cv2.CAP_PROP_FOURCC))
+                    print(f"V4L2 kamera hazir: {cand} ({act_w}x{act_h} @ {act_fps:.0f}fps, {act_fourcc})")
                     return cap, str(cand)
                 time.sleep(0.02)
             cap.release()
@@ -136,6 +158,7 @@ class LatestCameraReader:
         self._cam_width = int(cam_width)
         self._cam_height = int(cam_height)
         self._cam_fourcc = cam_fourcc
+        self._cap_lock = threading.Lock()
         self._cond = threading.Condition()
         self._frame = None
         self._seq = 0
@@ -144,45 +167,60 @@ class LatestCameraReader:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
+    def _release_cap(self):
+        with self._cap_lock:
+            if self._cap is not None:
+                try:
+                    self._cap.release()
+                except Exception:
+                    pass
+                self._cap = None
+
     def _loop(self):
         fail_count = 0
         max_fails = 250 if self._reopen_source is not None else 5
-        while not self._stopped:
-            if self._cap is None:
-                ret, frm = False, None
-            else:
-                ret, frm = self._cap.read()
-            if not ret or frm is None:
-                fail_count += 1
-                if self._reopen_source is not None and fail_count % 25 == 0:
-                    if self._cap is not None:
-                        try:
-                            self._cap.release()
-                        except Exception:
-                            pass
-                        self._cap = None
-                    new_cap, _ = open_video_source(
-                        self._reopen_source,
-                        cam_width=self._cam_width,
-                        cam_height=self._cam_height,
-                        cam_fourcc=self._cam_fourcc,
-                    )
-                    if new_cap is not None:
-                        self._cap = new_cap
-                        fail_count = 0
-                        continue
-                if fail_count >= max_fails:
-                    with self._cond:
-                        self._eof = True
-                        self._cond.notify_all()
-                    break
-                time.sleep(0.02)
-                continue
-            fail_count = 0
-            with self._cond:
-                self._frame = frm
-                self._seq += 1
-                self._cond.notify_all()
+        try:
+            while not self._stopped:
+                cap_ref = self._cap
+                if cap_ref is None:
+                    ret, frm = False, None
+                else:
+                    ret, frm = cap_ref.read()
+                if not ret or frm is None:
+                    fail_count += 1
+                    if self._reopen_source is not None and fail_count % 25 == 0 and not self._stopped:
+                        self._release_cap()
+                        new_cap, _ = open_video_source(
+                            self._reopen_source,
+                            cam_width=self._cam_width,
+                            cam_height=self._cam_height,
+                            cam_fourcc=self._cam_fourcc,
+                        )
+                        if new_cap is not None:
+                            with self._cap_lock:
+                                if self._stopped:
+                                    try:
+                                        new_cap.release()
+                                    except Exception:
+                                        pass
+                                else:
+                                    self._cap = new_cap
+                                    fail_count = 0
+                                    continue
+                    if fail_count >= max_fails:
+                        with self._cond:
+                            self._eof = True
+                            self._cond.notify_all()
+                        break
+                    time.sleep(0.02)
+                    continue
+                fail_count = 0
+                with self._cond:
+                    self._frame = frm
+                    self._seq += 1
+                    self._cond.notify_all()
+        finally:
+            self._release_cap()
 
     def read_fresh(self, last_seq, stop_event, timeout=0.2):
         with self._cond:
@@ -200,10 +238,6 @@ class LatestCameraReader:
         with self._cond:
             self._stopped = True
             self._cond.notify_all()
-        self._thread.join(timeout=1.0)
-        try:
-            if self._cap is not None:
-                self._cap.release()
-                self._cap = None
-        except Exception:
-            pass
+        self._thread.join(timeout=2.0)
+        if not self._thread.is_alive():
+            self._release_cap()

@@ -1,12 +1,62 @@
 import argparse
 import gc
 import json
+import os
+import platform
+import shlex
 import signal
+import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+
+def _bootstrap_edgeai_env(argv=None, env=None, env_file="/opt/t3-edgeai-env", exec_fn=None):
+    argv_list = list(sys.argv if argv is None else argv)
+    env_map = os.environ if env is None else env
+    if platform.system() != "Linux":
+        return False
+    if env_map.get("ERG_ENV_BOOTSTRAPPED"):
+        return False
+    if "--cpu-only" in argv_list or "--no-delegate" in argv_list:
+        return False
+    ld_cur = env_map.get("LD_LIBRARY_PATH", "")
+    if "edgeai" in ld_cur.lower() or "tidl" in ld_cur.lower():
+        return False
+    if not Path(env_file).is_file():
+        return False
+    try:
+        proc = subprocess.run(
+            ["bash", "-c", f"source {shlex.quote(str(env_file))} >/dev/null 2>&1 && env -0"],
+            capture_output=True,
+            timeout=5,
+        )
+    except Exception:
+        return False
+    if proc.returncode != 0 or not proc.stdout:
+        return False
+    new_env = dict(env_map)
+    for entry in proc.stdout.split(b"\x00"):
+        if b"=" not in entry:
+            continue
+        k, v = entry.split(b"=", 1)
+        new_env[k.decode("utf-8", errors="replace")] = v.decode("utf-8", errors="replace")
+    new_env["ERG_ENV_BOOTSTRAPPED"] = "1"
+    changed = (
+        new_env.get("LD_LIBRARY_PATH", "") != env_map.get("LD_LIBRARY_PATH", "")
+        or new_env.get("PYTHONPATH", "") != env_map.get("PYTHONPATH", "")
+    )
+    if not changed:
+        return False
+    launcher = os.execvpe if exec_fn is None else exec_fn
+    launcher(sys.executable, [sys.executable] + argv_list, new_env)
+    return True
+
+
+if __name__ == "__main__":
+    _bootstrap_edgeai_env()
 
 _SRC_DIR = str(Path(__file__).resolve().parent)
 if _SRC_DIR not in sys.path:
@@ -19,6 +69,7 @@ from camera import LatestCameraReader, _tune_v4l2_uvc, _v4l2_device_index, open_
 from engine import (
     HAS_PYCOCO,
     LOWLIGHT_LUT,
+    PreprocessBuffer,
     _build_yolox_grids,
     _decode_multiscale_heads,
     _run_single_infer,
@@ -63,6 +114,13 @@ from web_radar import (
 )
 
 
+def _aggregate_c7x_ms(c7x_vals, parallel_dual):
+    vals = [v for v in c7x_vals if v is not None]
+    if not vals:
+        return None
+    return max(vals) if parallel_dual else sum(vals)
+
+
 def run_camera_demo(
     camera_src,
     model_path,
@@ -102,6 +160,9 @@ def run_camera_demo(
         camera_src, cam_width=cam_width, cam_height=cam_height, cam_fourcc=cam_fourcc
     )
     if cap is None:
+        in0 = None
+        sess1 = None
+        sess0 = None
         sessions.clear()
         gc.collect()
         raise RuntimeError(f"Kamera/video acilamadi: {camera_src}")
@@ -123,7 +184,9 @@ def run_camera_demo(
     dz_mode = str(dual_zoom).lower()
     use_zoom = (dz_mode == "on") or (dz_mode == "auto" and sess1 is not None)
     zoom_executor = ThreadPoolExecutor(max_workers=1) if (use_zoom and sess1 is not None) else None
-    display_infer_exec = ThreadPoolExecutor(max_workers=1) if (display and not use_zoom) else None
+    display_infer_exec = ThreadPoolExecutor(max_workers=1) if display else None
+    zoom_disabled = False
+    zoom_errors = 0
 
     provider_tag = "TIDL 2xC7x" if active_cores >= 2 else ("TIDL C7x" if active_provider == "TIDLExecutionProvider" else "ARM CPU")
     state_lock = threading.Lock()
@@ -171,8 +234,8 @@ def run_camera_demo(
         )
     )
     cam_seq = 0
-    scratch_full = np.empty((target_hw[0], target_hw[1], 3), dtype=np.uint8)
-    scratch_zoom = np.empty((target_hw[0], target_hw[1], 3), dtype=np.uint8)
+    buf_full = PreprocessBuffer(target_hw)
+    buf_zoom = PreprocessBuffer(target_hw)
 
     stop_event = threading.Event()
     is_main_thread = threading.current_thread() is threading.main_thread()
@@ -188,12 +251,93 @@ def run_camera_demo(
         signal.signal(signal.SIGINT, handle_stop)
         signal.signal(signal.SIGTERM, handle_stop)
 
+    def _infer_frame_package(frm, orig_wh, crop_rect):
+        nonlocal zoom_disabled, zoom_errors, zoom_executor
+        zoom_future = None
+        if crop_rect is not None and not zoom_disabled and zoom_executor is not None and sess1 is not None:
+            cx1, cy1, cx2, cy2 = crop_rect
+            zoom_future = zoom_executor.submit(
+                _run_single_infer,
+                sess1,
+                in1_name,
+                output_names1,
+                frm[cy1:cy2, cx1:cx2],
+                target_hw,
+                layout,
+                dtype,
+                num_classes,
+                low_thresh,
+                enhance_lowlight,
+                buf_zoom,
+            )
+
+        full_dets, c7x_ms0 = _run_single_infer(
+            sess0,
+            input_name,
+            output_names0,
+            frm,
+            target_hw,
+            layout,
+            dtype,
+            num_classes,
+            low_thresh,
+            enhance_lowlight,
+            buf_full,
+        )
+
+        c7x_ms1 = None
+        zoom_dets = None
+        parallel_dual = zoom_future is not None
+        if zoom_future is not None:
+            try:
+                zoom_dets, c7x_ms1 = zoom_future.result()
+                zoom_errors = 0
+            except Exception as exc:
+                zoom_errors += 1
+                if zoom_errors == 1 or zoom_errors >= 3:
+                    print(f"Uyari: c7x_2 zoom hatasi ({zoom_errors}/3): {exc}")
+                if zoom_errors >= 3:
+                    zoom_disabled = True
+                    if zoom_executor is not None:
+                        zoom_executor.shutdown(wait=False)
+                        zoom_executor = None
+                    print("c7x_2 ardisik hata verdi, tek C7x tam-kare moduna geciliyor.")
+        elif crop_rect is not None and not zoom_disabled:
+            cx1, cy1, cx2, cy2 = crop_rect
+            zoom_dets, c7x_ms1 = _run_single_infer(
+                sess0,
+                input_name,
+                output_names0,
+                frm[cy1:cy2, cx1:cx2],
+                target_hw,
+                layout,
+                dtype,
+                num_classes,
+                low_thresh,
+                enhance_lowlight,
+                buf_zoom,
+            )
+
+        if zoom_dets is not None and crop_rect is not None:
+            boxes, scores, class_ids = merge_foveated_detections(
+                full_dets, zoom_dets, crop_rect, orig_wh, conf_threshold=low_thresh, iou_threshold=0.55
+            )
+            zoom_active = True
+        else:
+            boxes, scores, class_ids = full_dets
+            zoom_active = False
+
+        c7x_ms = _aggregate_c7x_ms((c7x_ms0, c7x_ms1), parallel_dual)
+        return boxes, scores, class_ids, c7x_ms, zoom_active
+
     frame_idx = 0
     prev_frame_ts = None
     stream_fps_ema = 0.0
     infer_ms_ema = 0.0
     pending_display_frame = None
     user_quit = False
+    last_log_ts = 0.0
+    last_log_sig = None
 
     try:
         while not stop_event.is_set():
@@ -222,99 +366,23 @@ def run_camera_demo(
             orig_wh = (orig_w, orig_h)
             imu_state = imu_monitor.snapshot()
             imu_shaking = bool(imu_state["shaking"])
-            crop_rect = compute_zoom_crop(orig_w, orig_h, target_hw) if use_zoom else None
+            crop_rect = compute_zoom_crop(orig_w, orig_h, target_hw) if (use_zoom and not zoom_disabled) else None
 
             t0 = time.perf_counter()
-            zoom_future = None
-            full_dets = None
-            c7x_ms0 = None
-            if crop_rect is None and zoom_executor is None and display_infer_exec is not None:
-                infer_future = display_infer_exec.submit(
-                    _run_single_infer,
-                    sess0,
-                    input_name,
-                    output_names0,
-                    frame,
-                    target_hw,
-                    layout,
-                    dtype,
-                    num_classes,
-                    low_thresh,
-                    enhance_lowlight,
-                    scratch_full,
-                )
-                if pending_display_frame is not None and display:
+            if display and display_infer_exec is not None:
+                infer_future = display_infer_exec.submit(_infer_frame_package, frame, orig_wh, crop_rect)
+                if pending_display_frame is not None:
                     try:
                         cv2.imshow("ErgeneCore FOD Edge AI", pending_display_frame)
                         if (cv2.waitKey(1) & 0xFF) == ord("q"):
                             user_quit = True
                     except cv2.error:
                         display = False
-                full_dets, c7x_ms0 = infer_future.result()
+                boxes, scores, class_ids, c7x_ms, zoom_active = infer_future.result()
                 if user_quit:
                     break
             else:
-                if crop_rect is not None and zoom_executor is not None and sess1 is not None:
-                    cx1, cy1, cx2, cy2 = crop_rect
-                    zoom_roi = frame[cy1:cy2, cx1:cx2]
-                    zoom_future = zoom_executor.submit(
-                        _run_single_infer,
-                        sess1,
-                        in1_name,
-                        output_names1,
-                        zoom_roi,
-                        target_hw,
-                        layout,
-                        dtype,
-                        num_classes,
-                        low_thresh,
-                        enhance_lowlight,
-                        scratch_zoom,
-                    )
-
-                full_dets, c7x_ms0 = _run_single_infer(
-                    sess0,
-                    input_name,
-                    output_names0,
-                    frame,
-                    target_hw,
-                    layout,
-                    dtype,
-                    num_classes,
-                    low_thresh,
-                    enhance_lowlight,
-                    scratch_full,
-                )
-
-            c7x_ms1 = None
-            zoom_dets = None
-            if zoom_future is not None:
-                zoom_dets, c7x_ms1 = zoom_future.result()
-            elif crop_rect is not None:
-                cx1, cy1, cx2, cy2 = crop_rect
-                zoom_dets, c7x_ms1 = _run_single_infer(
-                    sess0,
-                    input_name,
-                    output_names0,
-                    frame[cy1:cy2, cx1:cx2],
-                    target_hw,
-                    layout,
-                    dtype,
-                    num_classes,
-                    low_thresh,
-                    enhance_lowlight,
-                    scratch_zoom,
-                )
-
-            if zoom_dets is not None and crop_rect is not None:
-                boxes, scores, class_ids = merge_foveated_detections(
-                    full_dets, zoom_dets, crop_rect, orig_wh, conf_threshold=low_thresh, iou_threshold=0.55
-                )
-            else:
-                boxes, scores, class_ids = full_dets
-
-            c7x_vals = [v for v in (c7x_ms0, c7x_ms1) if v is not None]
-            c7x_ms = max(c7x_vals) if c7x_vals else None
+                boxes, scores, class_ids, c7x_ms, zoom_active = _infer_frame_package(frame, orig_wh, crop_rect)
 
             confirmed = tracker.update(boxes, scores, class_ids, now=now_mono, frame_wh=orig_wh, imu_shaking=imu_shaking)
             infer_ms = (time.perf_counter() - t0) * 1000.0
@@ -323,35 +391,49 @@ def run_camera_demo(
             display_fps = stream_fps_ema if stream_fps_ema > 0.0 else npu_cap_fps
             runway_status = compute_runway_status(confirmed, classes)
 
-            if crop_rect is not None:
-                zx1, zy1, zx2, zy2 = crop_rect
-                bl = 20
-                zc = (220, 190, 60)
-                cv2.line(frame, (zx1, zy1), (zx1 + bl, zy1), zc, 2)
-                cv2.line(frame, (zx1, zy1), (zx1, zy1 + bl), zc, 2)
-                cv2.line(frame, (zx2, zy1), (zx2 - bl, zy1), zc, 2)
-                cv2.line(frame, (zx2, zy1), (zx2, zy1 + bl), zc, 2)
-                cv2.line(frame, (zx1, zy2), (zx1 + bl, zy2), zc, 2)
-                cv2.line(frame, (zx1, zy2), (zx1, zy2 - bl), zc, 2)
-                cv2.line(frame, (zx2, zy2), (zx2 - bl, zy2), zc, 2)
-                cv2.line(frame, (zx2, zy2), (zx2, zy2 - bl), zc, 2)
+            has_viewers = False
+            if web_server is not None:
+                with web_state["lock"]:
+                    has_viewers = web_state["stream_clients"] > 0
 
-            for trk in confirmed:
-                x1, y1, x2, y2 = [int(round(v)) for v in trk["box"]]
-                cname = classes[trk["class_id"]]
-                tier = get_risk_tier(cname)
-                sec_code, _, _ = compute_sector(trk["box"], orig_wh)
-                color = risk_color(tier)
-                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-                label = f"[{tier}] {cname} {trk['score']:.2f} #{trk['track_id']} {sec_code} {trk['state']} {trk['dwell_sec']:.1f}s"
-                cv2.putText(frame, label, (x1, max(20, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+            need_render = (
+                display
+                or bool(save_video)
+                or (writer is not None)
+                or has_viewers
+                or (incidents.snapshot_dir is not None and len(confirmed) > 0)
+            )
 
-            hud_color = (0, 220, 0) if runway_status == "CLEAR" else ((0, 140, 255) if runway_status == "CAUTION_HIGH" else (0, 0, 255))
-            c7x_tag = f" | C7x:{c7x_ms:.1f}ms" if c7x_ms is not None else ""
-            imu_tag = " | IMU:SARSINTI!" if imu_shaking else ""
-            zoom_tag = " | ZOOM" if crop_rect is not None else ""
-            hud = f"{provider_tag}{zoom_tag} | Akis:{display_fps:.1f} FPS | Cikarim:{infer_ms:.1f}ms{c7x_tag}{imu_tag} | {runway_status} | FOD:{len(confirmed)}"
-            cv2.putText(frame, hud, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.62, hud_color, 2)
+            if need_render:
+                if zoom_active and crop_rect is not None:
+                    zx1, zy1, zx2, zy2 = crop_rect
+                    bl = 20
+                    zc = (220, 190, 60)
+                    cv2.line(frame, (zx1, zy1), (zx1 + bl, zy1), zc, 2)
+                    cv2.line(frame, (zx1, zy1), (zx1, zy1 + bl), zc, 2)
+                    cv2.line(frame, (zx2, zy1), (zx2 - bl, zy1), zc, 2)
+                    cv2.line(frame, (zx2, zy1), (zx2, zy1 + bl), zc, 2)
+                    cv2.line(frame, (zx1, zy2), (zx1 + bl, zy2), zc, 2)
+                    cv2.line(frame, (zx1, zy2), (zx1, zy2 - bl), zc, 2)
+                    cv2.line(frame, (zx2, zy2), (zx2 - bl, zy2), zc, 2)
+                    cv2.line(frame, (zx2, zy2), (zx2, zy2 - bl), zc, 2)
+
+                for trk in confirmed:
+                    x1, y1, x2, y2 = [int(round(v)) for v in trk["box"]]
+                    cname = classes[trk["class_id"]]
+                    tier = get_risk_tier(cname)
+                    sec_code, _, _ = compute_sector(trk["box"], orig_wh)
+                    color = risk_color(tier)
+                    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+                    label = f"[{tier}] {cname} {trk['score']:.2f} #{trk['track_id']} {sec_code} {trk['state']} {trk['dwell_sec']:.1f}s"
+                    cv2.putText(frame, label, (x1, max(20, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+
+                hud_color = (0, 220, 0) if runway_status == "CLEAR" else ((0, 140, 255) if runway_status == "CAUTION_HIGH" else (0, 0, 255))
+                c7x_tag = f" | C7x:{c7x_ms:.1f}ms" if c7x_ms is not None else ""
+                imu_tag = " | IMU:SARSINTI!" if imu_shaking else ""
+                zoom_tag = " | ZOOM" if zoom_active else ""
+                hud = f"{provider_tag}{zoom_tag} | Akis:{display_fps:.1f} FPS | Cikarim:{infer_ms:.1f}ms{c7x_tag}{imu_tag} | {runway_status} | FOD:{len(confirmed)}"
+                cv2.putText(frame, hud, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.62, hud_color, 2)
 
             telemetry_list, active_sectors = incidents.update(confirmed, classes, orig_wh, frame, imu_shaking=imu_shaking)
             recent_events = incidents.snapshot_events()
@@ -366,7 +448,7 @@ def run_camera_demo(
                         "latency_ms": round(infer_ms, 1),
                         "c7x_ms": round(c7x_ms, 2) if c7x_ms is not None else 0.0,
                         "active_cores": active_cores,
-                        "dual_zoom": crop_rect is not None,
+                        "dual_zoom": zoom_active,
                         "imu": imu_state,
                         "runway_status": runway_status,
                         "frame_idx": frame_idx,
@@ -388,7 +470,7 @@ def run_camera_demo(
                 writer.write(frame)
 
             if display:
-                if display_infer_exec is not None and crop_rect is None:
+                if display_infer_exec is not None:
                     pending_display_frame = frame
                 else:
                     try:
@@ -398,9 +480,15 @@ def run_camera_demo(
                     except cv2.error:
                         display = False
 
-            if frame_idx % 30 == 0 or len(confirmed) > 0:
+            log_sig = (
+                runway_status,
+                tuple((x["track_id"], x["class_name"], x["sector_code"], x["state"]) for x in telemetry_list),
+            )
+            if log_sig != last_log_sig or (now_mono - last_log_ts) >= 1.0:
                 summary = [f"{x['class_name']}@{x['sector_code']}:{x['risk_tier']}({x['score']:.2f})" for x in telemetry_list]
                 print(f"Frame {frame_idx} | Akis {display_fps:.1f} FPS ({infer_ms:.1f}ms) | {runway_status} | {summary}")
+                last_log_ts = now_mono
+                last_log_sig = log_sig
     finally:
         if is_main_thread:
             signal.signal(signal.SIGINT, prev_sigint)
@@ -431,6 +519,10 @@ def run_camera_demo(
                 cv2.destroyAllWindows()
             except cv2.error:
                 pass
+        pending_display_frame = None
+        in0 = None
+        sess1 = None
+        sess0 = None
         sessions.clear()
         gc.collect()
 
