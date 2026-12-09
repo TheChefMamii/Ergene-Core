@@ -58,38 +58,70 @@ def parse_input_spec(input_meta):
     return input_meta.name, (int(h), int(w)), layout, dtype
 
 
-def apply_lowlight_lut(image):
+def apply_lowlight_lut(image, dst=None):
     h, w = image.shape[:2]
     sample = image[::8, ::8] if (h >= 16 and w >= 16) else image
     if float(sample.mean()) < 75.0:
+        if dst is not None:
+            cv2.LUT(image, LOWLIGHT_LUT, dst=dst)
+            return dst
         return cv2.LUT(image, LOWLIGHT_LUT)
     return image
 
 
-def preprocess_corner(image, target_hw, layout, dtype, enhance_lowlight=False, scratch_canvas=None):
-    if enhance_lowlight:
-        image = apply_lowlight_lut(image)
+class PreprocessBuffer:
+    def __init__(self, target_hw=(416, 416)):
+        h, w = int(target_hw[0]), int(target_hw[1])
+        self.target_hw = (h, w)
+        self.bgr_canvas = np.full((h, w, 3), 114, dtype=np.uint8)
+        self.nchw_u8 = np.empty((1, 3, h, w), dtype=np.uint8)
+        self._nchw_planes = [self.nchw_u8[0, 0], self.nchw_u8[0, 1], self.nchw_u8[0, 2]]
+        self._last_roi_wh = None
 
+
+def preprocess_corner(image, target_hw, layout, dtype, enhance_lowlight=False, scratch_canvas=None, copy_output=False):
     orig_h, orig_w = image.shape[:2]
-    target_h, target_w = target_hw
+    target_h, target_w = int(target_hw[0]), int(target_hw[1])
     scale = min(target_h / float(orig_h), target_w / float(orig_w))
     new_w = max(1, int(round(orig_w * scale)))
     new_h = max(1, int(round(orig_h * scale)))
 
+    is_buf = isinstance(scratch_canvas, PreprocessBuffer) and scratch_canvas.target_hw == (target_h, target_w)
+    bgr_target = scratch_canvas.bgr_canvas if is_buf else (
+        scratch_canvas if (scratch_canvas is not None and scratch_canvas.shape[:2] == (target_h, target_w)) else None
+    )
+
     if new_w == target_w and new_h == target_h:
         if (orig_w, orig_h) == (target_w, target_h):
-            canvas = image
-        elif scratch_canvas is not None and scratch_canvas.shape[:2] == (target_h, target_w):
-            cv2.resize(image, (target_w, target_h), dst=scratch_canvas, interpolation=cv2.INTER_LINEAR)
-            canvas = scratch_canvas
+            if enhance_lowlight:
+                sample = image[::4, ::4] if (target_h >= 8 and target_w >= 8) else image
+                if float(sample.mean()) < 75.0:
+                    if bgr_target is not None:
+                        cv2.LUT(image, LOWLIGHT_LUT, dst=bgr_target)
+                        canvas = bgr_target
+                    else:
+                        canvas = cv2.LUT(image, LOWLIGHT_LUT)
+                else:
+                    canvas = image
+            else:
+                canvas = image
+        elif bgr_target is not None:
+            cv2.resize(image, (target_w, target_h), dst=bgr_target, interpolation=cv2.INTER_LINEAR)
+            canvas = bgr_target
+            if enhance_lowlight:
+                sample = canvas[::4, ::4] if (target_h >= 8 and target_w >= 8) else canvas
+                if float(sample.mean()) < 75.0:
+                    cv2.LUT(canvas, LOWLIGHT_LUT, dst=canvas)
         else:
             canvas = cv2.resize(image, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+            if enhance_lowlight:
+                sample = canvas[::4, ::4] if (target_h >= 8 and target_w >= 8) else canvas
+                if float(sample.mean()) < 75.0:
+                    cv2.LUT(canvas, LOWLIGHT_LUT, dst=canvas)
+        if is_buf:
+            scratch_canvas._last_roi_wh = (new_w, new_h)
     else:
-        if scratch_canvas is not None and scratch_canvas.shape[:2] == (target_h, target_w):
-            canvas = scratch_canvas
-        else:
-            canvas = np.empty((target_h, target_w, 3), dtype=np.uint8)
-
+        canvas = bgr_target if bgr_target is not None else np.empty((target_h, target_w, 3), dtype=np.uint8)
         if (orig_w, orig_h) != (new_w, new_h):
             if new_w == target_w:
                 cv2.resize(image, (new_w, new_h), dst=canvas[0:new_h, :], interpolation=cv2.INTER_LINEAR)
@@ -98,10 +130,19 @@ def preprocess_corner(image, target_hw, layout, dtype, enhance_lowlight=False, s
         else:
             canvas[0:new_h, 0:new_w] = image
 
-        if new_h < target_h:
-            canvas[new_h:target_h, :] = 114
-        if new_w < target_w:
-            canvas[0:new_h, new_w:target_w] = 114
+        if enhance_lowlight:
+            roi = canvas[0:new_h, 0:new_w]
+            sample = roi[::4, ::4] if (new_h >= 8 and new_w >= 8) else roi
+            if float(sample.mean()) < 75.0:
+                cv2.LUT(roi, LOWLIGHT_LUT, dst=roi)
+
+        if not is_buf or scratch_canvas._last_roi_wh != (new_w, new_h):
+            if new_h < target_h:
+                canvas[new_h:target_h, :] = 114
+            if new_w < target_w:
+                canvas[0:new_h, new_w:target_w] = 114
+            if is_buf:
+                scratch_canvas._last_roi_wh = (new_w, new_h)
 
     if dtype == np.float32 and layout == "NCHW":
         tensor = cv2.dnn.blobFromImage(canvas, scalefactor=1.0, size=(target_w, target_h), swapRB=False, crop=False)
@@ -109,9 +150,13 @@ def preprocess_corner(image, target_hw, layout, dtype, enhance_lowlight=False, s
 
     if dtype == np.uint8:
         if layout == "NCHW":
-            tensor = np.ascontiguousarray(np.transpose(canvas, (2, 0, 1))[None])
+            if is_buf:
+                cv2.split(canvas, mv=scratch_canvas._nchw_planes)
+                tensor = scratch_canvas.nchw_u8.copy() if copy_output else scratch_canvas.nchw_u8
+            else:
+                tensor = np.ascontiguousarray(np.transpose(canvas, (2, 0, 1))[None])
         else:
-            base = canvas.copy() if canvas is scratch_canvas else canvas
+            base = canvas.copy() if (copy_output or bgr_target is canvas) else canvas
             tensor = np.ascontiguousarray(base[None])
         return tensor, scale, (orig_w, orig_h)
 
@@ -291,12 +336,17 @@ def decode_outputs(outputs, scale, orig_wh, num_classes, conf_threshold=0.01, io
             dets_raw, labels_raw = out1, out0
 
         if dets_raw is not None:
-            dets = dets_raw.reshape(-1, 5).astype(np.float32)
-            labels = np.rint(labels_raw.reshape(-1)).astype(np.int64)
+            dets_2d = dets_raw.reshape(-1, 5)
+            cand_mask = dets_2d[:, 4] >= conf_threshold
+            if not cand_mask.any():
+                return np.empty((0, 4), dtype=np.float32), np.empty((0,), dtype=np.float32), np.empty((0,), dtype=np.int64)
+
+            dets = np.asarray(dets_2d[cand_mask], dtype=np.float32)
+            labels_sel = labels_raw.reshape(-1)[cand_mask]
+            labels = np.rint(labels_sel).astype(np.int64) if np.issubdtype(labels_sel.dtype, np.floating) else labels_sel.astype(np.int64, copy=False)
 
             valid = (
                 np.isfinite(dets).all(axis=1)
-                & (dets[:, 4] >= conf_threshold)
                 & (labels >= 0)
                 & (labels < num_classes)
             )
@@ -306,10 +356,8 @@ def decode_outputs(outputs, scale, orig_wh, num_classes, conf_threshold=0.01, io
             dets = dets[valid]
             labels = labels[valid]
             boxes = dets[:, :4] / float(scale)
-            boxes[:, 0] = np.clip(boxes[:, 0], 0.0, float(orig_w))
-            boxes[:, 1] = np.clip(boxes[:, 1], 0.0, float(orig_h))
-            boxes[:, 2] = np.clip(boxes[:, 2], 0.0, float(orig_w))
-            boxes[:, 3] = np.clip(boxes[:, 3], 0.0, float(orig_h))
+            np.clip(boxes[:, 0::2], 0.0, float(orig_w), out=boxes[:, 0::2])
+            np.clip(boxes[:, 1::2], 0.0, float(orig_h), out=boxes[:, 1::2])
             area_ok = (boxes[:, 2] > boxes[:, 0]) & (boxes[:, 3] > boxes[:, 1])
             return boxes[area_ok], dets[area_ok, 4], labels[area_ok]
 
@@ -752,11 +800,13 @@ def evaluate_coco_map(coco_gt, coco_dt):
         os.unlink(dt_path)
 
 
-def prepare_frame(img_file, target_hw, layout, dtype, enhance_lowlight):
+def prepare_frame(img_file, target_hw, layout, dtype, enhance_lowlight, scratch_canvas=None, copy_output=False):
     image = cv2.imread(str(img_file))
     if image is None:
         return None
-    tensor, scale, orig_wh = preprocess_corner(image, target_hw, layout, dtype, enhance_lowlight=enhance_lowlight)
+    tensor, scale, orig_wh = preprocess_corner(
+        image, target_hw, layout, dtype, enhance_lowlight=enhance_lowlight, scratch_canvas=scratch_canvas, copy_output=copy_output
+    )
     return img_file, orig_wh, tensor, scale
 
 
@@ -795,7 +845,7 @@ def run_benchmark(
             for idx, img_file in enumerate(image_files):
                 raw_q.put((idx, img_file))
 
-            ready_q = queue.Queue(maxsize=8)
+            ready_q = queue.Queue(maxsize=16)
             abort_err = []
             abort_flag = threading.Event()
             num_producers = 2
@@ -803,13 +853,16 @@ def run_benchmark(
             prod_lock = threading.Lock()
 
             def producer_loop():
+                prod_buf = PreprocessBuffer(target_hw)
                 try:
                     while not abort_flag.is_set():
                         try:
                             idx, img_file = raw_q.get_nowait()
                         except queue.Empty:
                             break
-                        item = prepare_frame(img_file, target_hw, layout, dtype, enhance_lowlight)
+                        item = prepare_frame(
+                            img_file, target_hw, layout, dtype, enhance_lowlight, scratch_canvas=prod_buf, copy_output=True
+                        )
                         while not abort_flag.is_set():
                             try:
                                 ready_q.put((idx, item), timeout=0.1)
@@ -840,6 +893,8 @@ def run_benchmark(
                 try:
                     in_name = sess.get_inputs()[0].name
                     out_names = [o.name for o in sess.get_outputs()]
+                    local_cnt = 0
+                    is_tidl = active_provider == "TIDLExecutionProvider"
                     while not abort_flag.is_set():
                         try:
                             work = ready_q.get(timeout=0.1)
@@ -854,7 +909,8 @@ def run_benchmark(
                         t0 = time.perf_counter()
                         outputs = sess.run(out_names, {in_name: input_data})
                         infer_ms = (time.perf_counter() - t0) * 1000.0
-                        c7x_ms = extract_ti_c7x_ms(sess)
+                        c7x_ms = extract_ti_c7x_ms(sess) if (is_tidl and (local_cnt % 5) == 0) else None
+                        local_cnt += 1
                         boxes, scores, class_ids = decode_outputs(
                             outputs, scale, orig_wh, num_classes, conf_threshold=conf_th, target_hw=target_hw
                         )
@@ -879,13 +935,20 @@ def run_benchmark(
                 raise abort_err[0]
         else:
             sess = sessions[0]
+            tls = threading.local()
+            is_tidl = active_provider == "TIDLExecutionProvider"
+
+            def _prep_tls(f):
+                buf = getattr(tls, "buf", None)
+                if buf is None:
+                    buf = PreprocessBuffer(target_hw)
+                    tls.buf = buf
+                return prepare_frame(f, target_hw, layout, dtype, enhance_lowlight, scratch_canvas=buf, copy_output=True)
+
             try:
+                t_wall0 = time.perf_counter()
                 with ThreadPoolExecutor(max_workers=2) as executor:
-                    prepared_stream = executor.map(
-                        lambda f: prepare_frame(f, target_hw, layout, dtype, enhance_lowlight),
-                        image_files,
-                        chunksize=1,
-                    )
+                    prepared_stream = executor.map(_prep_tls, image_files, chunksize=1)
                     for idx, item in enumerate(prepared_stream):
                         if item is None:
                             continue
@@ -893,11 +956,12 @@ def run_benchmark(
                         t0 = time.perf_counter()
                         outputs = sess.run(output_names, {input_name: input_data})
                         infer_ms = (time.perf_counter() - t0) * 1000.0
-                        c7x_ms = extract_ti_c7x_ms(sess)
+                        c7x_ms = extract_ti_c7x_ms(sess) if (is_tidl and (idx % 5) == 0) else None
                         boxes, scores, class_ids = decode_outputs(
                             outputs, scale, orig_wh, num_classes, conf_threshold=conf_th, target_hw=target_hw
                         )
                         slot_results[idx] = (img_file, orig_wh, boxes, scores, class_ids, infer_ms, c7x_ms)
+                wall_sec = time.perf_counter() - t_wall0
             finally:
                 sess = None
     finally:
@@ -982,7 +1046,7 @@ def run_benchmark(
     }
 
 
-def _run_single_infer(sess, in_name, out_names, frame, target_hw, layout, dtype, num_classes, low_thresh, enhance_lowlight, scratch_canvas):
+def _run_single_infer(sess, in_name, out_names, frame, target_hw, layout, dtype, num_classes, low_thresh, enhance_lowlight, scratch_canvas=None):
     input_data, scale, crop_wh = preprocess_corner(
         frame, target_hw, layout, dtype, enhance_lowlight=enhance_lowlight, scratch_canvas=scratch_canvas
     )
