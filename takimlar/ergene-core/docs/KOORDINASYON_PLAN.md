@@ -1,8 +1,9 @@
 # Ergene-Core — Çift Bilgisayarlı Hız, Stabilite ve Model İyileştirme Koordinasyon Planı
 
 > **Durum:** Geçici geliştirme koordinasyon belgesi (Entegrasyon dalı: `dev-opt`, referans temel: `main` @ `1131604`).  
-> **Faz 1 Durumu:** `win-opt` (`[A1–A3]`, `dc092ce`) ve `ubuntu-opt` (`[B1–B7]`, `6c29387`) sıfır çakışmayla `dev-opt` üzerinde birleştirildi.  
-> **Sıradaki Adım:** Ubuntu 20.04 üzerinde birleşik `dev-opt` için `python3 takimlar/ergene-core/src/self_test.py --with-eval` tam entegrasyon doğrulaması + Faz 2 (`exp/model-v2` RTX 5060 + `tidl-tools 11_00_06_00`).  
+> **Aktif Çalışma Modu (11 Aralık 2026+):** Çift bilgisayarlı paralel geliştirme tamamlandı; **bundan sonraki tüm Faz 2 model/TIDL ve final optimizasyon adımları diğer Windows PC yerine doğrudan bu Ubuntu 20.04 + RTX 5060 makinesinden tek merkezli olarak yürütülmektedir.**  
+> **Faz 1 Durumu:** `win-opt` (`[A1–A3]`, `dc092ce`) ve `ubuntu-opt` (`[B1–B7]`, `6c29387`) sıfır çakışmayla `dev-opt` (`b7a489f`) üzerinde birleştirildi ve `self_test.py --with-eval` tam geçti.  
+> **Faz 2 Durumu (`exp/model-v2`):** Deney 1 (`prototxt conf=0.01`, `1312c18`) tamamlandı (`mAP@0.5` `0.6163 → 0.6223`, `AR@100` `0.5762 → 0.5919`, `0x20250429`, `270/270` tek alt-graf). Sırada Deney 2 (RTX 5060 boş zemin negatifleri + küçük FOD fine-tuning).  
 > **Yarışma Takvimi:** Son teslim **20 Aralık 2026 23:59 TSİ**. Final tesliminden önce bu dosya `git rm` ile temizlenecek veya `docs/` arşivine alınacaktır.
 
 ---
