@@ -102,12 +102,12 @@ Resmî `docs.t3gemstone.org` kriterleri (`task.md`, `evaluation.md`, `final.md`,
 
 ---
 
-## 6. 11 Aralık 15:15 Güncellemesi (Kullanıcı Kararları + Windows `[W1]`–`[W2]` Tamamlandı)
+## 6. 11 Aralık 15:20 Güncellemesi (Kesinleşen Kullanıcı Kararları + Windows `[W1]`–`[W2]` Tamamlandı)
 
-1. **2.000 Gerçek Fotoğraf Operasyonu (11–13 Ara):** Kullanıcı Pazar akşamına kadar ıslak/kuru toplam ~2.000 gerçek fotoğraf (~1.300–1.500 boş asfalt/pist hard-negative + ~600–700 FOD'lu pozitif) çekip Ubuntu'ya aktaracak.
-2. **Hibrit `test-seti/` Opsiyonu (Kullanıcı Onaylı):** Ayrı bir çekim oturumundan/mekândan ~100 gerçek O1/asfalt karesi (etiketleri çift-kontrollü, sıfır sızıntı) mevcut 300 FOD-A karesine eklenerek `400` karelik (`kontrol.py <= 500` uyumlu) hibrit `test-seti/` yapılabilir; `engine.py` boş `.txt` negatif etiketlerini hatasız işlemelidir.
-3. **`YOLOX-s-lite` (TI COCO Ön-Eğitimli İnce Ayar):** 0'dan değil TI `edgeai-modelzoo` COCO ağırlığından fine-tune edilecek (~1.5–3.5 saat RTX 5060). Kabul kapısını geçmezse `tiny-lite (cand_0.01)` hazır B planı olarak kalacak.
-4. **Windows `[W1]`–`[W2]` `dev-opt` Üzerinde Tamamlandı:**
+1. **2.000 Gerçek Fotoğraf Operasyonu (11–13 Ara):** Kullanıcı Pazar akşamına kadar ıslak/kuru toplam ~2.000 gerçek fotoğraf (~1.300–1.500 boş asfalt/pist hard-negative + ~600–700 FOD'lu pozitif) çekecek.
+2. **`test-seti/` KESİN KARAR — 300 FOD-A Aynen Korunur:** Resmî `test-seti/` **değiştirilmeyecek (300 sızıntısız FOD-A karesi sabit kalacak)**; böylece `tiny-lite` vs `cand_0.01` vs `YOLOX-s-lite` birebir elma-elma kıyaslanacak ve sıfır regresyon riski olacak. Kendi çektiğimiz ayrı oturumdan ~100–150 gerçek O1/asfalt karesi (boş + FOD'lu) ayrıca `docs/gercek_pist_dogrulama.md` saha doğrulama raporu olarak sunulacak.
+3. **`YOLOX-s-lite` Eğitimi (Kaggle `2× Tesla T4`, TI COCO Ön-Eğitimli):** Eğitim Kaggle `2× Tesla T4` üzerinde (~5–7 saat, tek Kaggle 12 saatlik oturuma sığacak şekilde DDP + AMP) yapılacak; ardından Ubuntu PC'de `edgeai-tidl-tools 11_00_06_00` (`0x20250429`) ile derlenip kabul kapısı test edilecek. Geçmezse `tiny-lite (cand_0.01)` hazır B planı olarak korunacak.
+4. **Windows `[W1]`–`[W2]` `dev-opt` Üzerinde Tamamlandı (`e9e5d09`):**
    - `tracker.py` → `RunwayBackgroundCalibrator` (`--calibrate-bg <sn>`)
    - `web_radar.py` → `UdpTelemetryEmitter` (`--udp-json <host:port>`) + `/api/calibrate_bg` JSON API (`DASHBOARD_HTML` hiç değiştirilmedi!)
    - `docs/KARARLAR.md` (ADR-001..ADR-008) ve `docs/AM67A_DUAL_C7X_TIDL_REHBERI.md` eklendi.
