@@ -386,6 +386,49 @@ class AsyncJpegEncoder:
         self._thread.join(timeout=1.0)
 
 
+class UdpTelemetryEmitter:
+    """Non-blocking UDP-JSON telemetry emitter for ground-control / runway sweeper integration."""
+
+    def __init__(self, target_spec):
+        self.enabled = False
+        self.host = None
+        self.port = None
+        self._sock = None
+        if not target_spec:
+            return
+        spec = str(target_spec).strip()
+        if ":" not in spec:
+            raise ValueError(f"Gecersiz --udp-json adresi (host:port beklenir): {spec}")
+        host, port_s = spec.rsplit(":", 1)
+        self.host = host.strip() or "127.0.0.1"
+        self.port = int(port_s)
+        if not (1 <= self.port <= 65535):
+            raise ValueError(f"Gecersiz UDP portu: {self.port}")
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sock.setblocking(False)
+        self.enabled = True
+        print(f"UDP-JSON telemetri aktif: udp://{self.host}:{self.port}")
+
+    def emit(self, payload):
+        if not self.enabled or self._sock is None:
+            return False
+        try:
+            data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self._sock.sendto(data, (self.host, self.port))
+            return True
+        except OSError:
+            return False
+
+    def close(self):
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+        self.enabled = False
+
+
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -428,6 +471,29 @@ def start_web_server(port, state):
             if req_path == "/api/events":
                 with state["lock"]:
                     payload = json.dumps(state["events"], ensure_ascii=False).encode("utf-8")
+                self._send_bytes(200, "application/json; charset=utf-8", payload, cache_control="no-store")
+                return
+
+            if req_path == "/api/calibrate_bg":
+                cal = state.get("bg_calibrator")
+                query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                params = {}
+                for part in query.split("&"):
+                    if "=" in part:
+                        k, v = part.split("=", 1)
+                        params[k] = v
+                if cal is not None:
+                    if params.get("action") == "clear":
+                        cal.clear()
+                    elif "sec" in params:
+                        try:
+                            cal.start(float(params["sec"]))
+                        except ValueError:
+                            pass
+                    snap = cal.snapshot()
+                else:
+                    snap = {"calibrating": False, "remaining_sec": 0.0, "masked_zones": 0, "suppressed_total": 0}
+                payload = json.dumps(snap, ensure_ascii=False).encode("utf-8")
                 self._send_bytes(200, "application/json; charset=utf-8", payload, cache_control="no-store")
                 return
 

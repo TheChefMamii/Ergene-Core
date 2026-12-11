@@ -99,3 +99,15 @@ Resmî `docs.t3gemstone.org` kriterleri (`task.md`, `evaluation.md`, `final.md`,
 3. `Ultralytics` / `AGPL-3.0` lisanslı hiçbir model veya ağırlık kullanılmaz.
 4. `requirements.txt` içine **asla `onnxruntime` yazılmaz** (karttaki TI `TIDLExecutionProvider`'ı gölgeler).
 5. `main` dalına yalnız gerçek T3 Gemstone O1 kartında `sudo python3 olcum/calistir.py --takim ergene-core` → **`basarili`** alınan kararlı sürüm birleştirilir.
+
+---
+
+## 6. 11 Aralık 15:15 Güncellemesi (Kullanıcı Kararları + Windows `[W1]`–`[W2]` Tamamlandı)
+
+1. **2.000 Gerçek Fotoğraf Operasyonu (11–13 Ara):** Kullanıcı Pazar akşamına kadar ıslak/kuru toplam ~2.000 gerçek fotoğraf (~1.300–1.500 boş asfalt/pist hard-negative + ~600–700 FOD'lu pozitif) çekip Ubuntu'ya aktaracak.
+2. **Hibrit `test-seti/` Opsiyonu (Kullanıcı Onaylı):** Ayrı bir çekim oturumundan/mekândan ~100 gerçek O1/asfalt karesi (etiketleri çift-kontrollü, sıfır sızıntı) mevcut 300 FOD-A karesine eklenerek `400` karelik (`kontrol.py <= 500` uyumlu) hibrit `test-seti/` yapılabilir; `engine.py` boş `.txt` negatif etiketlerini hatasız işlemelidir.
+3. **`YOLOX-s-lite` (TI COCO Ön-Eğitimli İnce Ayar):** 0'dan değil TI `edgeai-modelzoo` COCO ağırlığından fine-tune edilecek (~1.5–3.5 saat RTX 5060). Kabul kapısını geçmezse `tiny-lite (cand_0.01)` hazır B planı olarak kalacak.
+4. **Windows `[W1]`–`[W2]` `dev-opt` Üzerinde Tamamlandı:**
+   - `tracker.py` → `RunwayBackgroundCalibrator` (`--calibrate-bg <sn>`)
+   - `web_radar.py` → `UdpTelemetryEmitter` (`--udp-json <host:port>`) + `/api/calibrate_bg` JSON API (`DASHBOARD_HTML` hiç değiştirilmedi!)
+   - `docs/KARARLAR.md` (ADR-001..ADR-008) ve `docs/AM67A_DUAL_C7X_TIDL_REHBERI.md` eklendi.

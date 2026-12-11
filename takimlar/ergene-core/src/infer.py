@@ -98,6 +98,7 @@ from tracker import (
     HIGH_CLASSES,
     FODTracker,
     ICM20948Monitor,
+    RunwayBackgroundCalibrator,
     box_center,
     compute_iou_xyxy,
     compute_runway_status,
@@ -110,6 +111,7 @@ from web_radar import (
     AsyncJpegEncoder,
     IncidentManager,
     ThreadedHTTPServer,
+    UdpTelemetryEmitter,
     start_web_server,
 )
 
@@ -140,6 +142,8 @@ def run_camera_demo(
     cam_width=640,
     cam_height=480,
     cam_fourcc="auto",
+    calibrate_bg=0.0,
+    udp_json=None,
 ):
     classes = load_classes(classes_file)
     num_classes = len(classes)
@@ -170,8 +174,10 @@ def run_camera_demo(
 
     low_thresh = max(0.12, float(conf_th) * 0.45)
     tracker = FODTracker(high_thresh=conf_th, low_thresh=low_thresh, alpha=0.65, min_hits=min_hits, max_age=5)
+    bg_calibrator = RunwayBackgroundCalibrator(duration_sec=calibrate_bg)
     incidents = IncidentManager(snapshot_dir=snapshot_dir, max_events=50, max_snapshots=20)
     imu_monitor = ICM20948Monitor()
+    udp_emitter = UdpTelemetryEmitter(udp_json) if udp_json else None
 
     writer = None
     fps_out = 30.0
@@ -198,6 +204,7 @@ def run_camera_demo(
         "jpeg": None,
         "jpeg_idx": -1,
         "snapshot_dir": str(incidents.snapshot_dir) if incidents.snapshot_dir is not None else None,
+        "bg_calibrator": bg_calibrator,
         "events": [],
         "status": {
             "provider": provider_tag,
@@ -384,6 +391,8 @@ def run_camera_demo(
             else:
                 boxes, scores, class_ids, c7x_ms, zoom_active = _infer_frame_package(frame, orig_wh, crop_rect)
 
+            boxes, scores, class_ids = bg_calibrator.filter_detections(boxes, scores, class_ids, now=now_mono)
+            bg_state = bg_calibrator.snapshot(now=now_mono)
             confirmed = tracker.update(boxes, scores, class_ids, now=now_mono, frame_wh=orig_wh, imu_shaking=imu_shaking)
             infer_ms = (time.perf_counter() - t0) * 1000.0
             infer_ms_ema = infer_ms if infer_ms_ema <= 0.0 else (0.85 * infer_ms_ema + 0.15 * infer_ms)
@@ -438,24 +447,44 @@ def run_camera_demo(
             telemetry_list, active_sectors = incidents.update(confirmed, classes, orig_wh, frame, imu_shaking=imu_shaking)
             recent_events = incidents.snapshot_events()
 
+            status_payload = {
+                "provider": provider_tag,
+                "fps": round(display_fps, 1),
+                "npu_fps_cap": round(npu_cap_fps, 1),
+                "latency_ms": round(infer_ms, 1),
+                "c7x_ms": round(c7x_ms, 2) if c7x_ms is not None else 0.0,
+                "active_cores": active_cores,
+                "dual_zoom": zoom_active,
+                "imu": imu_state,
+                "bg_calibration": bg_state,
+                "runway_status": runway_status,
+                "frame_idx": frame_idx,
+                "active_sectors": active_sectors,
+                "confirmed_fod": telemetry_list,
+                "recent_events": recent_events,
+            }
+
+            if udp_emitter is not None:
+                udp_emitter.emit(
+                    {
+                        "schema": "ergene-core/fod-v1",
+                        "ts": round(time.time(), 3),
+                        "frame_idx": frame_idx,
+                        "provider": provider_tag,
+                        "fps": status_payload["fps"],
+                        "c7x_ms": status_payload["c7x_ms"],
+                        "runway_status": runway_status,
+                        "imu_shaking": imu_shaking,
+                        "bg_masked_zones": bg_state["masked_zones"],
+                        "active_sectors": active_sectors,
+                        "confirmed_fod": telemetry_list,
+                    }
+                )
+
             if web_server is not None:
                 with web_state["lock"]:
                     web_state["events"] = recent_events
-                    web_state["status"] = {
-                        "provider": provider_tag,
-                        "fps": round(display_fps, 1),
-                        "npu_fps_cap": round(npu_cap_fps, 1),
-                        "latency_ms": round(infer_ms, 1),
-                        "c7x_ms": round(c7x_ms, 2) if c7x_ms is not None else 0.0,
-                        "active_cores": active_cores,
-                        "dual_zoom": zoom_active,
-                        "imu": imu_state,
-                        "runway_status": runway_status,
-                        "frame_idx": frame_idx,
-                        "active_sectors": active_sectors,
-                        "confirmed_fod": telemetry_list,
-                        "recent_events": recent_events,
-                    }
+                    web_state["status"] = status_payload
                     has_viewers = web_state["stream_clients"] > 0
                 if has_viewers and jpeg_encoder is not None:
                     enc_frame = frame.copy() if (save_video or display) else frame
@@ -503,6 +532,8 @@ def run_camera_demo(
             web_server.server_close()
         if hasattr(incidents, "stop"):
             incidents.stop()
+        if udp_emitter is not None:
+            udp_emitter.close()
         imu_monitor.stop()
         if zoom_executor is not None:
             zoom_executor.shutdown(wait=True)
@@ -548,6 +579,8 @@ def main():
     parser.add_argument("--cam-width", type=int, default=640)
     parser.add_argument("--cam-height", type=int, default=480)
     parser.add_argument("--cam-fourcc", default="auto")
+    parser.add_argument("--calibrate-bg", type=float, default=0.0, help="Bos pist statik arka plan kalibrasyon suresi (sn)")
+    parser.add_argument("--udp-json", default=None, help="Canli UDP-JSON telemetri hedefi (orn. 127.0.0.1:5055)")
     parser.add_argument("--no-delegate", action="store_true")
     parser.add_argument("--cpu-only", action="store_true")
     args = parser.parse_args()
@@ -575,6 +608,8 @@ def main():
             cam_width=args.cam_width,
             cam_height=args.cam_height,
             cam_fourcc=args.cam_fourcc,
+            calibrate_bg=args.calibrate_bg,
+            udp_json=args.udp_json,
         )
         return
 

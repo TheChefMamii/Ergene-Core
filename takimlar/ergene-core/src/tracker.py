@@ -280,6 +280,119 @@ def compute_runway_status(confirmed_tracks, classes):
     return "CAUTION_HIGH"
 
 
+class RunwayBackgroundCalibrator:
+    """Learns static false-positive zones on an empty runway for N seconds and suppresses them."""
+
+    def __init__(self, duration_sec=0.0, min_hits=3, iou_thresh=0.55, score_margin=0.15, max_zones=32):
+        self.min_hits = max(1, int(min_hits))
+        self.iou_thresh = float(iou_thresh)
+        self.score_margin = float(score_margin)
+        self.max_zones = max(1, int(max_zones))
+        self._lock = threading.Lock()
+        self._active = False
+        self._end_ts = 0.0
+        self._duration_sec = 0.0
+        self._candidates = []
+        self._zones = []
+        self._suppressed_count = 0
+        if float(duration_sec) > 0.0:
+            self.start(float(duration_sec))
+
+    def start(self, duration_sec=10.0, now=None):
+        dur = max(0.5, float(duration_sec))
+        now = time.monotonic() if now is None else float(now)
+        with self._lock:
+            self._active = True
+            self._duration_sec = dur
+            self._end_ts = now + dur
+            self._candidates = []
+            self._zones = []
+            self._suppressed_count = 0
+        print(f"Bos pist kalibrasyonu basladi ({dur:.1f} sn) — pisti bos tutun...")
+
+    def clear(self):
+        with self._lock:
+            self._active = False
+            self._end_ts = 0.0
+            self._candidates = []
+            self._zones = []
+            self._suppressed_count = 0
+
+    def filter_detections(self, boxes, scores, class_ids, now=None):
+        now = time.monotonic() if now is None else float(now)
+        boxes_arr = np.asarray(boxes, dtype=np.float32)
+        scores_arr = np.asarray(scores, dtype=np.float32)
+        cids_arr = np.asarray(class_ids, dtype=np.int32)
+
+        with self._lock:
+            if self._active:
+                if now < self._end_ts:
+                    for i in range(len(scores_arr)):
+                        b = boxes_arr[i]
+                        sc = float(scores_arr[i])
+                        matched = None
+                        for cand in self._candidates:
+                            if compute_iou_xyxy(b, cand["box"]) >= self.iou_thresh:
+                                matched = cand
+                                break
+                        if matched is not None:
+                            matched["box"] = 0.35 * b + 0.65 * matched["box"]
+                            matched["hits"] += 1
+                            if sc > matched["max_score"]:
+                                matched["max_score"] = sc
+                        elif len(self._candidates) < self.max_zones * 3:
+                            self._candidates.append({"box": b.copy(), "hits": 1, "max_score": sc})
+                    empty_b = np.zeros((0, 4), dtype=np.float32)
+                    empty_s = np.zeros((0,), dtype=np.float32)
+                    empty_c = np.zeros((0,), dtype=np.int32)
+                    return empty_b, empty_s, empty_c
+                # Calibration window ended: lock recurring static background false-positive zones
+                self._active = False
+                locked = [c for c in self._candidates if c["hits"] >= self.min_hits]
+                locked.sort(key=lambda c: (-c["hits"], -c["max_score"]))
+                self._zones = locked[: self.max_zones]
+                self._candidates = []
+                print(f"Bos pist kalibrasyonu tamam: {len(self._zones)} statik arka plan bolgesi bastirildi.")
+
+            if not self._zones or len(scores_arr) == 0:
+                return boxes_arr, scores_arr, cids_arr
+
+            keep = []
+            for i in range(len(scores_arr)):
+                b = boxes_arr[i]
+                sc = float(scores_arr[i])
+                suppressed = False
+                for zone in self._zones:
+                    if compute_iou_xyxy(b, zone["box"]) >= self.iou_thresh and sc <= (zone["max_score"] + self.score_margin):
+                        suppressed = True
+                        self._suppressed_count += 1
+                        break
+                if not suppressed:
+                    keep.append(i)
+
+            if len(keep) == len(scores_arr):
+                return boxes_arr, scores_arr, cids_arr
+            if not keep:
+                return (
+                    np.zeros((0, 4), dtype=np.float32),
+                    np.zeros((0,), dtype=np.float32),
+                    np.zeros((0,), dtype=np.int32),
+                )
+            idx = np.asarray(keep, dtype=np.int64)
+            return boxes_arr[idx], scores_arr[idx], cids_arr[idx]
+
+    def snapshot(self, now=None):
+        now = time.monotonic() if now is None else float(now)
+        with self._lock:
+            rem = max(0.0, self._end_ts - now) if self._active else 0.0
+            return {
+                "calibrating": self._active,
+                "remaining_sec": round(rem, 1),
+                "masked_zones": len(self._zones),
+                "suppressed_total": self._suppressed_count,
+            }
+
+
 class _SpiIocTransfer(ctypes.Structure):
     _fields_ = [
         ("tx_buf", ctypes.c_uint64),
