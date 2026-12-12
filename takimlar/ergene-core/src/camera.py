@@ -18,18 +18,48 @@ def _tune_v4l2_uvc(dev_path):
     if platform.system() != "Linux" or fcntl is None or not dev_path or not Path(dev_path).exists():
         return
     VIDIOC_S_CTRL = 0xC008561C
+    VIDIOC_QUERYCTRL = 0xC0445624
 
     def set_ctrl(fd, cid, val):
         buf = bytearray(8)
         struct.pack_into("Ii", buf, 0, cid, int(val))
         fcntl.ioctl(fd, VIDIOC_S_CTRL, buf)
 
+    def reset_to_default(fd, cid):
+        # struct v4l2_queryctrl (68 bytes): id(I), type(I), name(32s), min(i), max(i), step(i), default_value(i), flags(I), reserved(2I)
+        qbuf = bytearray(68)
+        struct.pack_into("I", qbuf, 0, cid)
+        fcntl.ioctl(fd, VIDIOC_QUERYCTRL, qbuf)
+        default_val = struct.unpack_from("i", qbuf, 52)[0]
+        set_ctrl(fd, cid, default_val)
+
     try:
         fd = os.open(str(dev_path), os.O_RDWR)
     except OSError:
         return
     try:
-        for cid, val in ((0x009A0903, 0), (0x0098091C, 1), (0x0098090C, 1), (0x00980918, 1)):
+        # 1) Once onceki oturumlardan kalmis bozuk UVC renk/kontrast/parlaklik kayitlarini fabrika varsayilanina sifirla
+        for cid in (
+            0x00980900,  # V4L2_CID_BRIGHTNESS
+            0x00980901,  # V4L2_CID_CONTRAST
+            0x00980902,  # V4L2_CID_SATURATION
+            0x00980903,  # V4L2_CID_HUE
+            0x00980910,  # V4L2_CID_GAMMA
+            0x00980913,  # V4L2_CID_GAIN
+            0x0098091B,  # V4L2_CID_SHARPNESS
+        ):
+            try:
+                reset_to_default(fd, cid)
+            except OSError:
+                pass
+        # 2) Otomatik pozlama (Aperture Priority=3), 30 FPS kilidi, otomatik beyaz dengesi, 50Hz (TR) ve backlight=0 (siyah zemini yikamamak icin)
+        for cid, val in (
+            (0x009A0901, 3),  # V4L2_CID_EXPOSURE_AUTO = Aperture Priority
+            (0x009A0903, 0),  # V4L2_CID_EXPOSURE_AUTO_PRIORITY = 0 (30 FPS koru)
+            (0x0098090C, 1),  # V4L2_CID_AUTO_WHITE_BALANCE = 1
+            (0x00980918, 1),  # V4L2_CID_POWER_LINE_FREQUENCY = 1 (50 Hz)
+            (0x0098091C, 0),  # V4L2_CID_BACKLIGHT_COMPENSATION = 0
+        ):
             try:
                 set_ctrl(fd, cid, val)
             except OSError:
