@@ -860,12 +860,14 @@ def run_benchmark(
                             idx, img_file = raw_q.get_nowait()
                         except queue.Empty:
                             break
+                        tp0 = time.perf_counter()
                         item = prepare_frame(
                             img_file, target_hw, layout, dtype, enhance_lowlight, scratch_canvas=prod_buf, copy_output=True
                         )
+                        prep_ms = (time.perf_counter() - tp0) * 1000.0
                         while not abort_flag.is_set():
                             try:
-                                ready_q.put((idx, item), timeout=0.1)
+                                ready_q.put((idx, item, prep_ms), timeout=0.1)
                                 break
                             except queue.Full:
                                 continue
@@ -902,7 +904,7 @@ def run_benchmark(
                             continue
                         if work is None:
                             break
-                        idx, item = work
+                        idx, item, prep_ms = work
                         if item is None:
                             continue
                         img_file, orig_wh, input_data, scale = item
@@ -911,10 +913,12 @@ def run_benchmark(
                         infer_ms = (time.perf_counter() - t0) * 1000.0
                         c7x_ms = extract_ti_c7x_ms(sess) if (is_tidl and (local_cnt % 5) == 0) else None
                         local_cnt += 1
+                        td0 = time.perf_counter()
                         boxes, scores, class_ids = decode_outputs(
                             outputs, scale, orig_wh, num_classes, conf_threshold=conf_th, target_hw=target_hw
                         )
-                        slot_results[idx] = (img_file, orig_wh, boxes, scores, class_ids, infer_ms, c7x_ms)
+                        post_ms = (time.perf_counter() - td0) * 1000.0
+                        slot_results[idx] = (img_file, orig_wh, boxes, scores, class_ids, infer_ms, c7x_ms, prep_ms, post_ms)
                 except Exception as exc:
                     abort_err.append(exc)
                     abort_flag.set()
@@ -943,13 +947,15 @@ def run_benchmark(
                 if buf is None:
                     buf = PreprocessBuffer(target_hw)
                     tls.buf = buf
-                return prepare_frame(f, target_hw, layout, dtype, enhance_lowlight, scratch_canvas=buf, copy_output=True)
+                tp0 = time.perf_counter()
+                out = prepare_frame(f, target_hw, layout, dtype, enhance_lowlight, scratch_canvas=buf, copy_output=True)
+                return out, (time.perf_counter() - tp0) * 1000.0
 
             try:
                 t_wall0 = time.perf_counter()
                 with ThreadPoolExecutor(max_workers=2) as executor:
                     prepared_stream = executor.map(_prep_tls, image_files, chunksize=1)
-                    for idx, item in enumerate(prepared_stream):
+                    for idx, (item, prep_ms) in enumerate(prepared_stream):
                         if item is None:
                             continue
                         img_file, orig_wh, input_data, scale = item
@@ -957,10 +963,12 @@ def run_benchmark(
                         outputs = sess.run(output_names, {input_name: input_data})
                         infer_ms = (time.perf_counter() - t0) * 1000.0
                         c7x_ms = extract_ti_c7x_ms(sess) if (is_tidl and (idx % 5) == 0) else None
+                        td0 = time.perf_counter()
                         boxes, scores, class_ids = decode_outputs(
                             outputs, scale, orig_wh, num_classes, conf_threshold=conf_th, target_hw=target_hw
                         )
-                        slot_results[idx] = (img_file, orig_wh, boxes, scores, class_ids, infer_ms, c7x_ms)
+                        post_ms = (time.perf_counter() - td0) * 1000.0
+                        slot_results[idx] = (img_file, orig_wh, boxes, scores, class_ids, infer_ms, c7x_ms, prep_ms, post_ms)
                 wall_sec = time.perf_counter() - t_wall0
             finally:
                 sess = None
@@ -970,14 +978,18 @@ def run_benchmark(
         gc.collect()
 
     ann_id = 0
+    prep_latencies = []
+    post_latencies = []
     for item in slot_results:
         if item is None:
             continue
-        img_file, orig_wh, boxes, scores, class_ids, infer_ms, c7x_ms = item
+        img_file, orig_wh, boxes, scores, class_ids, infer_ms, c7x_ms, prep_ms, post_ms = item
         w, h = orig_wh
         img_id = len(coco_gt["images"])
         coco_gt["images"].append({"id": img_id, "width": w, "height": h, "file_name": img_file.name})
         latencies.append(infer_ms)
+        prep_latencies.append(prep_ms)
+        post_latencies.append(post_ms)
         if c7x_ms is not None:
             c7x_latencies.append(c7x_ms)
 
@@ -1030,10 +1042,44 @@ def run_benchmark(
     ek_metrikler = {
         "mAP@0.5:0.95": round(map5095, 4),
         "AR@100": round(ar100, 4),
+        "map_50_95": round(map5095, 4),
+        "ar_100": round(ar100, 4),
         "aktif_c7x_cekirdek": active_cores,
     }
     if c7x_latencies:
         ek_metrikler["c7x_ort_ms"] = round(float(np.mean(c7x_latencies)), 2)
+    if prep_latencies:
+        ek_metrikler["preprocess_ort_ms"] = round(float(np.mean(prep_latencies)), 2)
+    if post_latencies:
+        ek_metrikler["postprocess_ort_ms"] = round(float(np.mean(post_latencies)), 3)
+
+    if artifacts_dir:
+        art_p = Path(artifacts_dir)
+        meta_p = art_p / "onnxrtMetaData.txt"
+        allowed_p = art_p / "allowedNode.txt"
+        if meta_p.is_file() and allowed_p.is_file():
+            try:
+                total_nodes = 0
+                for line in meta_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.startswith("numGraphNodes="):
+                        total_nodes = int(line.split("=", 1)[1].strip())
+                        break
+                nums = [int(x.strip()) for x in allowed_p.read_text(encoding="utf-8", errors="ignore").splitlines() if x.strip().isdigit()]
+                if len(nums) >= 2:
+                    n_sg = nums[0]
+                    offloaded = 0
+                    pos = 1
+                    for _ in range(n_sg):
+                        if pos >= len(nums):
+                            break
+                        cnt = nums[pos]
+                        offloaded += cnt
+                        pos += 1 + cnt
+                    ek_metrikler["c7x_dugum_sayisi"] = offloaded
+                    if total_nodes > 0:
+                        ek_metrikler["cpu_fallback_dugum"] = max(0, total_nodes - offloaded)
+            except Exception:
+                pass
 
     return {
         "metrik_adi": "mAP@0.5",

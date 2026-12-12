@@ -54,7 +54,7 @@ train_pipeline = [
         pad_to_square=True,
         pad_val=dict(img=(114.0, 114.0, 114.0)),
     ),
-    dict(type="FilterAnnotations", min_gt_bbox_wh=(1, 1), keep_empty=False),
+    dict(type="FilterAnnotations", min_gt_bbox_wh=(1, 1), keep_empty=True),
     dict(type="PackDetInputs"),
 ]
 
