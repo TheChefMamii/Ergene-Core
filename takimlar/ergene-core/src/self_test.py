@@ -321,6 +321,38 @@ def test_web_radar_http_and_shutdown():
             print("[PASS] web_radar.py HTTP 200 ve temiz kapanis (A3 win-opt merge bekleniyor)")
 
 
+def test_bg_calibrator_and_udp():
+    import json
+    import socket
+
+    cal = tracker.StaticBackgroundCalibrator(duration_sec=2.0, iou_thresh=0.45, min_hits=3, score_margin=0.12)
+    ghost = np.array([[100.0, 100.0, 140.0, 140.0]], dtype=np.float32)
+    for dt in (0.0, 0.4, 0.8, 1.2):
+        b, s, c, sup = cal.filter_detections(ghost, np.array([0.42], dtype=np.float32), np.array([3], dtype=np.int64), now=10.0 + dt)
+        assert len(b) == 0 and sup == 1
+    # Kalibrasyon bitince ayni hayalet bastirilmali, yeni FOD gecmeli
+    both_b = np.array([[101.0, 99.0, 141.0, 139.0], [260.0, 220.0, 290.0, 250.0]], dtype=np.float32)
+    both_s = np.array([0.45, 0.61], dtype=np.float32)
+    both_c = np.array([3, 5], dtype=np.int64)
+    fb, fs, fc, sup = cal.filter_detections(both_b, both_s, both_c, now=12.5)
+    assert cal.mask_count == 1 and sup == 1 and len(fb) == 1 and int(fc[0]) == 5
+
+    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx.bind(("127.0.0.1", 0))
+    rx.settimeout(1.0)
+    port = rx.getsockname()[1]
+    tx = infer.UdpTelemetrySender(f"127.0.0.1:{port}")
+    try:
+        assert tx.send({"runway_status": "CLEAR", "fod_count": 0}) is True
+        raw, _ = rx.recvfrom(4096)
+        msg = json.loads(raw.decode("utf-8"))
+        assert msg["runway_status"] == "CLEAR" and msg["fod_count"] == 0
+    finally:
+        tx.close()
+        rx.close()
+    print("[PASS] StaticBackgroundCalibrator ve UdpTelemetrySender")
+
+
 def test_eval_script():
     with tempfile.TemporaryDirectory(prefix="ergene_eval_chk_") as td:
         env = dict(os.environ)
@@ -355,6 +387,7 @@ def main():
     test_infer_env_and_fault_isolation()
     test_camera_thread_safe_stop()
     test_tracker_contracts()
+    test_bg_calibrator_and_udp()
     test_web_radar_http_and_shutdown()
     if args.with_eval:
         test_eval_script()

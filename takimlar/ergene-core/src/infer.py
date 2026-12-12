@@ -5,6 +5,7 @@ import os
 import platform
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -98,6 +99,7 @@ from tracker import (
     HIGH_CLASSES,
     FODTracker,
     ICM20948Monitor,
+    StaticBackgroundCalibrator,
     box_center,
     compute_iou_xyxy,
     compute_runway_status,
@@ -121,6 +123,43 @@ def _aggregate_c7x_ms(c7x_vals, parallel_dual):
     return max(vals) if parallel_dual else sum(vals)
 
 
+class UdpTelemetrySender:
+    """Non-blocking UDP JSON telemetry broadcaster for runway control / sweeper."""
+
+    def __init__(self, target_spec):
+        self.target = None
+        self._sock = None
+        if not target_spec:
+            return
+        host, sep, port_str = str(target_spec).rpartition(":")
+        if not sep or not host:
+            raise ValueError(f"Gecersiz --udp-json hedefi (ip:port beklenir): {target_spec}")
+        port = int(port_str)
+        if not (1 <= port <= 65535):
+            raise ValueError(f"Gecersiz UDP port: {port}")
+        self.target = (host, port)
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sock.setblocking(False)
+
+    def send(self, payload):
+        if self._sock is None or self.target is None:
+            return False
+        try:
+            data = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            self._sock.sendto(data, self.target)
+            return True
+        except OSError:
+            return False
+
+    def close(self):
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+
+
 def run_camera_demo(
     camera_src,
     model_path,
@@ -140,6 +179,8 @@ def run_camera_demo(
     cam_width=640,
     cam_height=480,
     cam_fourcc="auto",
+    calibrate_bg_sec=0.0,
+    udp_json=None,
 ):
     classes = load_classes(classes_file)
     num_classes = len(classes)
@@ -236,6 +277,14 @@ def run_camera_demo(
     cam_seq = 0
     buf_full = PreprocessBuffer(target_hw)
     buf_zoom = PreprocessBuffer(target_hw)
+
+    bg_calibrator = StaticBackgroundCalibrator(duration_sec=calibrate_bg_sec)
+    bg_cal_announced = not bg_calibrator.enabled
+    udp_sender = UdpTelemetrySender(udp_json) if udp_json else None
+    if bg_calibrator.enabled:
+        print(f"Bos pist kalibrasyonu aktif: ilk {calibrate_bg_sec:.1f}s statik hayalet bolgeleri ogrenilecek.")
+    if udp_sender is not None and udp_sender.target is not None:
+        print(f"UDP JSON telemetri aktif: {udp_sender.target[0]}:{udp_sender.target[1]}")
 
     stop_event = threading.Event()
     is_main_thread = threading.current_thread() is threading.main_thread()
@@ -384,6 +433,11 @@ def run_camera_demo(
             else:
                 boxes, scores, class_ids, c7x_ms, zoom_active = _infer_frame_package(frame, orig_wh, crop_rect)
 
+            boxes, scores, class_ids, _ = bg_calibrator.filter_detections(boxes, scores, class_ids, now=now_mono)
+            if bg_calibrator.enabled and not bg_cal_announced and not bg_calibrator.is_calibrating(now_mono):
+                bg_cal_announced = True
+                print(f"Bos pist kalibrasyonu tamamlandi: {bg_calibrator.mask_count} statik hayalet bolgesi maskelendi.")
+
             confirmed = tracker.update(boxes, scores, class_ids, now=now_mono, frame_wh=orig_wh, imu_shaking=imu_shaking)
             infer_ms = (time.perf_counter() - t0) * 1000.0
             infer_ms_ema = infer_ms if infer_ms_ema <= 0.0 else (0.85 * infer_ms_ema + 0.15 * infer_ms)
@@ -432,11 +486,30 @@ def run_camera_demo(
                 c7x_tag = f" | C7x:{c7x_ms:.1f}ms" if c7x_ms is not None else ""
                 imu_tag = " | IMU:SARSINTI!" if imu_shaking else ""
                 zoom_tag = " | ZOOM" if zoom_active else ""
-                hud = f"{provider_tag}{zoom_tag} | Akis:{display_fps:.1f} FPS | Cikarim:{infer_ms:.1f}ms{c7x_tag}{imu_tag} | {runway_status} | FOD:{len(confirmed)}"
+                cal_tag = (
+                    f" | KALIBRASYON:{bg_calibrator.remaining_sec(now_mono):.1f}s"
+                    if bg_calibrator.is_calibrating(now_mono)
+                    else (f" | BG-MASK:{bg_calibrator.mask_count}" if bg_calibrator.mask_count > 0 else "")
+                )
+                hud = f"{provider_tag}{zoom_tag}{cal_tag} | Akis:{display_fps:.1f} FPS | Cikarim:{infer_ms:.1f}ms{c7x_tag}{imu_tag} | {runway_status} | FOD:{len(confirmed)}"
                 cv2.putText(frame, hud, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.62, hud_color, 2)
 
             telemetry_list, active_sectors = incidents.update(confirmed, classes, orig_wh, frame, imu_shaking=imu_shaking)
             recent_events = incidents.snapshot_events()
+
+            if udp_sender is not None:
+                udp_sender.send(
+                    {
+                        "frame_idx": frame_idx,
+                        "ts": round(time.time(), 3),
+                        "runway_status": runway_status,
+                        "fps": round(display_fps, 1),
+                        "latency_ms": round(infer_ms, 1),
+                        "active_sectors": active_sectors,
+                        "fod_count": len(telemetry_list),
+                        "fod": telemetry_list,
+                    }
+                )
 
             if web_server is not None:
                 with web_state["lock"]:
@@ -503,6 +576,8 @@ def run_camera_demo(
             web_server.server_close()
         if hasattr(incidents, "stop"):
             incidents.stop()
+        if udp_sender is not None:
+            udp_sender.close()
         imu_monitor.stop()
         if zoom_executor is not None:
             zoom_executor.shutdown(wait=True)
@@ -548,6 +623,8 @@ def main():
     parser.add_argument("--cam-width", type=int, default=640)
     parser.add_argument("--cam-height", type=int, default=480)
     parser.add_argument("--cam-fourcc", default="auto")
+    parser.add_argument("--calibrate-bg", type=float, default=0.0)
+    parser.add_argument("--udp-json", default=None)
     parser.add_argument("--no-delegate", action="store_true")
     parser.add_argument("--cpu-only", action="store_true")
     args = parser.parse_args()
@@ -575,6 +652,8 @@ def main():
             cam_width=args.cam_width,
             cam_height=args.cam_height,
             cam_fourcc=args.cam_fourcc,
+            calibrate_bg_sec=args.calibrate_bg,
+            udp_json=args.udp_json,
         )
         return
 

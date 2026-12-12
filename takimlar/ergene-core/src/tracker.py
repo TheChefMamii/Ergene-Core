@@ -428,3 +428,107 @@ class ICM20948Monitor:
             except OSError:
                 pass
             self._fd = -1
+
+
+class StaticBackgroundCalibrator:
+    """Learns recurring static false-positive zones during empty-runway calibration."""
+
+    def __init__(self, duration_sec=0.0, iou_thresh=0.45, min_hits=3, score_margin=0.12):
+        self.duration_sec = max(0.0, float(duration_sec))
+        self.iou_thresh = float(iou_thresh)
+        self.min_hits = max(1, int(min_hits))
+        self.score_margin = float(score_margin)
+        self._start_ts = None
+        self._finalized = self.duration_sec <= 0.0
+        self._clusters = []
+        self.masks = []
+
+    @property
+    def enabled(self):
+        return self.duration_sec > 0.0
+
+    @property
+    def mask_count(self):
+        return len(self.masks)
+
+    def _ensure_started(self, now):
+        if self._start_ts is None:
+            self._start_ts = float(now)
+
+    def remaining_sec(self, now):
+        if not self.enabled or self._finalized:
+            return 0.0
+        self._ensure_started(now)
+        return max(0.0, self.duration_sec - (float(now) - self._start_ts))
+
+    def is_calibrating(self, now):
+        if not self.enabled or self._finalized:
+            return False
+        if self.remaining_sec(now) <= 0.0:
+            self._finalize()
+            return False
+        return True
+
+    def _finalize(self):
+        if self._finalized:
+            return
+        self._finalized = True
+        self.masks = [
+            {
+                "box": cl["box"].copy(),
+                "class_id": cl["class_id"],
+                "max_score": cl["max_score"],
+                "hits": cl["hits"],
+            }
+            for cl in self._clusters
+            if cl["hits"] >= self.min_hits
+        ]
+
+    def observe(self, boxes, scores, class_ids, now):
+        if not self.is_calibrating(now):
+            return
+        for box, sc, cid in zip(boxes, scores, class_ids):
+            b = np.asarray(box, dtype=np.float32)
+            s = float(sc)
+            c = int(cid)
+            matched = None
+            for cl in self._clusters:
+                if compute_iou_xyxy(b, cl["box"]) >= self.iou_thresh:
+                    matched = cl
+                    break
+            if matched is None:
+                self._clusters.append({"box": b.copy(), "class_id": c, "max_score": s, "hits": 1})
+            else:
+                matched["hits"] += 1
+                matched["box"] = 0.7 * matched["box"] + 0.3 * b
+                if s > matched["max_score"]:
+                    matched["max_score"] = s
+
+    def filter_detections(self, boxes, scores, class_ids, now):
+        if not self.enabled:
+            return boxes, scores, class_ids, 0
+        if self.is_calibrating(now):
+            self.observe(boxes, scores, class_ids, now)
+            empty_b = np.empty((0, 4), dtype=np.float32)
+            empty_s = np.empty((0,), dtype=np.float32)
+            empty_c = np.empty((0,), dtype=np.int64)
+            return empty_b, empty_s, empty_c, len(boxes)
+        if not self.masks or len(boxes) == 0:
+            return boxes, scores, class_ids, 0
+        keep = []
+        suppressed = 0
+        for idx, (box, sc) in enumerate(zip(boxes, scores)):
+            b = np.asarray(box, dtype=np.float32)
+            s = float(sc)
+            is_ghost = any(
+                compute_iou_xyxy(b, m["box"]) >= self.iou_thresh
+                and s <= (m["max_score"] + self.score_margin)
+                for m in self.masks
+            )
+            if is_ghost:
+                suppressed += 1
+            else:
+                keep.append(idx)
+        if suppressed == 0:
+            return boxes, scores, class_ids, 0
+        return boxes[keep], scores[keep], class_ids[keep], suppressed
