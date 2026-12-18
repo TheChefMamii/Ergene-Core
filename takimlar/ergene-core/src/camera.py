@@ -44,6 +44,8 @@ CAMERA_ISP_DEFAULTS = {
     "denoise": 0,
 }
 
+CAMERA_ISP_UVC_DEFAULTS = dict(CAMERA_ISP_DEFAULTS, gamma=1.0, vibrance=1.0)
+
 CAMERA_ISP_PRESETS = {
     "siyah_pist": {
         "label": "Siyah Pist Varsayılan",
@@ -111,10 +113,12 @@ CAMERA_ISP_PRESETS = {
 class CameraISPController:
     """Thread-safe real-time camera ISP & geometry controller with JSON persistence and SIMD hot path."""
 
-    def __init__(self, config_path=None):
+    def __init__(self, config_path=None, is_raw_csi=True):
         self._lock = threading.Lock()
         self._config_path = Path(config_path) if config_path else None
-        self._cfg = dict(CAMERA_ISP_DEFAULTS)
+        self._is_raw_csi = bool(is_raw_csi)
+        self._cfg = dict(CAMERA_ISP_DEFAULTS if self._is_raw_csi else CAMERA_ISP_UVC_DEFAULTS)
+        self._loaded_from_disk = False
         self._metrics = {
             "luma_mean": 0.0,
             "contrast_std": 0.0,
@@ -131,6 +135,18 @@ class CameraISPController:
         self._metric_tick = 0
         self._load()
         self._rebuild_caches_locked()
+
+    def set_source_type(self, is_raw_csi):
+        """Update CSI vs UVC/video source mode so non-CSI streams avoid double-gamma."""
+        is_csi = bool(is_raw_csi)
+        with self._lock:
+            self._is_raw_csi = is_csi
+            if not is_csi and not self._loaded_from_disk:
+                if abs(float(self._cfg["gamma"]) - CAMERA_ISP_DEFAULTS["gamma"]) < 1e-3:
+                    self._cfg["gamma"] = CAMERA_ISP_UVC_DEFAULTS["gamma"]
+                if abs(float(self._cfg["vibrance"]) - CAMERA_ISP_DEFAULTS["vibrance"]) < 1e-3:
+                    self._cfg["vibrance"] = CAMERA_ISP_UVC_DEFAULTS["vibrance"]
+                self._rebuild_caches_locked()
 
     def _clamp(self, key, val):
         if key in ("flip_h", "flip_v", "auto_exposure"):
@@ -219,9 +235,12 @@ class CameraISPController:
         try:
             data = json.loads(self._config_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
+                loaded_any = False
                 for k, v in data.items():
                     if k in CAMERA_ISP_DEFAULTS:
                         self._cfg[k] = self._clamp(k, v)
+                        loaded_any = True
+                self._loaded_from_disk = loaded_any
         except Exception:
             pass
 
@@ -264,10 +283,14 @@ class CameraISPController:
         if preset is None:
             return None
         patch = {k: v for k, v in preset.items() if k in CAMERA_ISP_DEFAULTS}
+        if not self._is_raw_csi and preset_name == "siyah_pist":
+            patch["gamma"] = CAMERA_ISP_UVC_DEFAULTS["gamma"]
+            patch["vibrance"] = CAMERA_ISP_UVC_DEFAULTS["vibrance"]
         return self.update(patch, persist=persist)
 
     def reset(self, persist=True):
-        return self.update(CAMERA_ISP_DEFAULTS, persist=persist)
+        defaults = CAMERA_ISP_DEFAULTS if self._is_raw_csi else CAMERA_ISP_UVC_DEFAULTS
+        return self.update(defaults, persist=persist)
 
     def auto_awb_from_frame(self, frame_bgr, persist=False):
         if frame_bgr is None or frame_bgr.size == 0:
@@ -275,10 +298,18 @@ class CameraISPController:
         thumb = frame_bgr[::8, ::8] if (frame_bgr.shape[0] >= 16 and frame_bgr.shape[1] >= 16) else frame_bgr
         mb, mg, mr = [max(8.0, float(thumb[:, :, i].mean())) for i in range(3)]
         avg = (mb + mg + mr) / 3.0
+        with self._lock:
+            cur_b = float(self._cfg["awb_b"])
+            cur_g = float(self._cfg["awb_g"])
+            cur_r = float(self._cfg["awb_r"])
+        nb = cur_b * (avg / mb)
+        ng = cur_g * (avg / mg)
+        nr = cur_r * (avg / mr)
+        mean_gain = max(1e-6, (nb + ng + nr) / 3.0)
         patch = {
-            "awb_b": avg / mb,
-            "awb_g": avg / mg,
-            "awb_r": avg / mr,
+            "awb_b": nb / mean_gain,
+            "awb_g": ng / mean_gain,
+            "awb_r": nr / mean_gain,
             "temp": 0.0,
         }
         return self.update(patch, persist=persist)
@@ -703,21 +734,13 @@ def open_video_source(source, cam_width=1280, cam_height=720, cam_fourcc="auto",
     if src_str.lower() == "auto" and not glob.glob("/dev/v4l/by-id/*") and not Path("/dev/video-usb-cam0").exists():
         info = _detect_ov5647_csi()
         if info is not None:
-            csi_cap = Ov5647CsiCapture(info, width=1296, height=972, isp=isp)
-            if csi_cap.isOpened():
-                print(f"CSI OV5647 kamera hazir: {info['video']} (1296x972 BG10 + AE/AWB/Gamma)")
-                return csi_cap, f"ov5647:{info['video']}"
-
-    raw_candidates = []
-    if src_str.lower() in ("ov5647", "csi", "csi0"):
-        info = _detect_ov5647_csi()
-        if info is not None:
             csi_w, csi_h = (1920, 1080) if int(cam_width) >= 1600 else (1296, 972)
             csi_cap = Ov5647CsiCapture(info, width=csi_w, height=csi_h, isp=isp)
             if csi_cap.isOpened():
-                print(f"CSI OV5647 kamera hazir: {info['video']} ({csi_w}x{csi_h} BG10 + 1ch-LUT AE)")
+                print(f"CSI OV5647 kamera hazir: {info['video']} ({csi_w}x{csi_h} BG10 + AE/AWB/Gamma)")
                 return csi_cap, f"ov5647:{info['video']}"
-        return None, src_str
+
+    raw_candidates = []
     if src_str.lower() != "auto":
         raw_candidates.append(int(src_str) if src_str.isdigit() else src_str)
 
@@ -790,20 +813,22 @@ def open_video_source(source, cam_width=1280, cam_height=720, cam_fourcc="auto",
     if src_str.lower() == "auto":
         info = _detect_ov5647_csi()
         if info is not None:
-            csi_cap = Ov5647CsiCapture(info, width=1296, height=972, isp=isp)
+            csi_w, csi_h = (1920, 1080) if int(cam_width) >= 1600 else (1296, 972)
+            csi_cap = Ov5647CsiCapture(info, width=csi_w, height=csi_h, isp=isp)
             if csi_cap.isOpened():
-                print(f"CSI OV5647 kamera hazir: {info['video']} (1296x972 BG10 + AE/AWB/Gamma)")
+                print(f"CSI OV5647 kamera hazir: {info['video']} ({csi_w}x{csi_h} BG10 + AE/AWB/Gamma)")
                 return csi_cap, f"ov5647:{info['video']}"
     return None, src_str
 
 
 class LatestCameraReader:
-    def __init__(self, cap, reopen_source=None, cam_width=1280, cam_height=720, cam_fourcc="auto"):
+    def __init__(self, cap, reopen_source=None, cam_width=1280, cam_height=720, cam_fourcc="auto", isp=None):
         self._cap = cap
         self._reopen_source = reopen_source
         self._cam_width = int(cam_width)
         self._cam_height = int(cam_height)
         self._cam_fourcc = cam_fourcc
+        self._isp = isp
         self._cap_lock = threading.Lock()
         self._cond = threading.Condition()
         self._frame = None
@@ -841,6 +866,7 @@ class LatestCameraReader:
                             cam_width=self._cam_width,
                             cam_height=self._cam_height,
                             cam_fourcc=self._cam_fourcc,
+                            isp=self._isp,
                         )
                         if new_cap is not None:
                             with self._cap_lock:

@@ -354,7 +354,6 @@ canvas#thumbCanvas{width:100%;height:auto;display:block;background:var(--screen)
 
   <div class="telem-line" aria-label="Durum Ozeti">
     <span class="telem-item">Aktif <b class="num" id="fodCount">0</b></span>
-    <span class="telem-item" id="vioTop">Konum <b class="num" id="vioPos">Sabit kamera</b></span>
     <span class="telem-item eng-only">Akış <b class="num" id="fps">0.0 FPS</b></span>
     <span class="telem-item eng-only">C7x <b class="num" id="c7x">-</b></span>
     <span class="telem-item eng-only">Gecikme <b class="num" id="lat">0.0 ms</b></span>
@@ -398,11 +397,11 @@ canvas#thumbCanvas{width:100%;height:auto;display:block;background:var(--screen)
     <div class="ctrl-strip eng-only">
       <div class="ctrl-item">
         <span>Güven eşiği</span>
-        <input id="conf-slider" type="range" min="0.10" max="0.80" step="0.05" value="0.30" oninput="onConfInput(this.value)">
-        <b class="num" id="conf-val">0.30</b>
+        <input id="conf-slider" type="range" min="0.10" max="0.80" step="0.05" value="0.25" oninput="onConfInput(this.value)">
+        <b class="num" id="conf-val">0.25</b>
       </div>
       <label class="chk-lbl" title="Kalibrasyon sonrası model eşiği altındaki yeni nesneleri UnknownFOD olarak yakala">
-        <input id="hybrid-chk" type="checkbox" checked onchange="setHybrid(this.checked)">
+        <input id="hybrid-chk" type="checkbox" onchange="setHybrid(this.checked)">
         <span>Hibrit FOD (UnknownFOD)</span>
       </label>
       <span class="sec-meta num" id="engCapLine">-</span>
@@ -487,10 +486,6 @@ canvas#thumbCanvas{width:100%;height:auto;display:block;background:var(--screen)
 
       <div class="meta-rows">
         <div class="meta-row">
-          <span class="meta-k">Konum (VIO / Kamera)</span>
-          <span class="meta-v"><span class="num" id="kvVio">Sabit kamera</span></span>
-        </div>
-        <div class="meta-row">
           <span class="meta-k">Görüş sektörü ve durum</span>
           <span class="meta-v"><span class="num" id="kvSec">-</span></span>
         </div>
@@ -563,6 +558,7 @@ canvas#thumbCanvas{width:100%;height:auto;display:block;background:var(--screen)
 <script>
 const labels = {
   CLEAR: "Pist Temiz",
+  CAUTION_MODERATE: "Orta Risk",
   CAUTION_HIGH: "Yüksek Risk",
   CLOSED_CRITICAL: "PİST KAPALI"
 };
@@ -931,9 +927,9 @@ function fmtDur(sec){
 }
 
 function renderUi(d, evs){
-  const stKey = ["CLEAR","CAUTION_HIGH","CLOSED_CRITICAL"].includes(d.runway_status) ? d.runway_status : "CLEAR";
+  const stKey = ["CLEAR","CAUTION_MODERATE","CAUTION_HIGH","CLOSED_CRITICAL"].includes(d.runway_status) ? d.runway_status : "CLEAR";
   const banner = document.getElementById("banner");
-  banner.className = "lamp " + (stKey === "CLOSED_CRITICAL" ? "l-crit" : (stKey === "CAUTION_HIGH" ? "l-warn" : "l-ok"));
+  banner.className = "lamp " + (stKey === "CLOSED_CRITICAL" ? "l-crit" : ((stKey === "CAUTION_HIGH" || stKey === "CAUTION_MODERATE") ? "l-warn" : "l-ok"));
   banner.textContent = labels[stKey];
   if(stKey === "CLOSED_CRITICAL") playBeep(880);
   else if(stKey === "CAUTION_HIGH") playBeep(520);
@@ -948,11 +944,6 @@ function renderUi(d, evs){
   document.getElementById("engCapLine").textContent =
     ((d.active_cores || 0) > 0 ? (d.active_cores + "× C7x") : (d.provider || "CPU"))
     + " · NPU kap: " + Number(d.npu_fps_cap || 0).toFixed(0) + " FPS";
-
-  const vio = d.vio;
-  document.getElementById("vioPos").textContent = (vio && vio.available)
-    ? `${Number(vio.x_m || 0).toFixed(1)}m, ${Number(vio.y_m || 0).toFixed(1)}m`
-    : "Sabit kamera";
 
   const imu = d.imu || {};
   const imuTop = document.getElementById("imuTop");
@@ -1008,9 +999,6 @@ function renderUi(d, evs){
     const b = document.getElementById("inspBadge");
     b.className = "pill " + (rt === "CRITICAL" ? "p-crit" : (rt === "HIGH" ? "p-warn" : "p-mute"));
     b.textContent = tierTr[rt] || rt;
-    document.getElementById("kvVio").textContent = (vio && vio.available)
-      ? `${Number(vio.x_m || 0).toFixed(1)}m, ${Number(vio.y_m || 0).toFixed(1)}m`
-      : "Sabit kamera (VIO pasif)";
     document.getElementById("kvSec").textContent = `${item.sector_code || "-"} · ${stateTr[item.state] || item.state || "-"}`;
     document.getElementById("kvDwell").textContent = `${Number(item.dwell_sec || 0).toFixed(1)} s`;
     document.getElementById("kvEng").textContent = `${Number(item.score || 0).toFixed(2)} · #${item.track_id || 0}`;
@@ -1058,18 +1046,37 @@ function renderUi(d, evs){
   }).join("") : "<tr><td colspan='8' class='empty-row'>Bu filtrede kayıt yok</td></tr>";
 }
 
+let pollInFlight = false;
+let lastStreamResetTs = 0;
+function reconnectStream(){
+  const now = Date.now();
+  if(now - lastStreamResetTs < 1500) return;
+  lastStreamResetTs = now;
+  const img = document.getElementById("stream");
+  if(img) img.src = "/stream.mjpg?t=" + now;
+}
+document.addEventListener("visibilitychange", () => {
+  if(document.visibilityState === "visible") reconnectStream();
+});
+
 async function poll(){
+  if(pollInFlight) return;
+  pollInFlight = true;
   const connEl = document.getElementById("conn");
+  const ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
   try{
-    const r = await fetch("/api/status");
+    const r = await fetch("/api/status", ctrl ? {signal: ctrl.signal, cache: "no-store"} : {cache: "no-store"});
     if(!r.ok) throw new Error("http");
     const d = await r.json();
     connEl.textContent = "CANLI";
     connEl.className = "lamp l-ok";
 
     const curFrame = d.frame_idx || 0;
-    if(streamDown || (lastFrame >= 0 && curFrame < lastFrame)){
-      document.getElementById("stream").src = "/stream.mjpg?t=" + Date.now();
+    const imgEl = document.getElementById("stream");
+    const imgBroken = imgEl && imgEl.complete && imgEl.naturalWidth === 0;
+    if(streamDown || imgBroken || (lastFrame >= 0 && curFrame < lastFrame)){
+      reconnectStream();
       streamDown = false;
     }
     lastFrame = curFrame;
@@ -1081,6 +1088,9 @@ async function poll(){
     streamDown = true;
     connEl.textContent = "BAĞLANTI KESİLDİ";
     connEl.className = "lamp l-crit";
+  }finally{
+    if(timer) clearTimeout(timer);
+    pollInFlight = false;
   }
 }
 setInterval(poll, 350);
@@ -1282,7 +1292,7 @@ img{width:100%;border-radius:10px;background:#000;display:block;border:1px solid
 </head>
 <body>
 <div class="top">
-  <h1>ErgeneCore · Kamera Hizalama &amp; v3 Oto-Etiket Stüdyosu</h1>
+  <h1>ErgeneCore · Kamera Hizalama &amp; Oto-Etiket Stüdyosu</h1>
   <div style="display:flex;gap:8px;align-items:center;">
     <span id="bg-st" class="pill">BG: Bekleniyor</span>
     <span id="res-st" class="pill">Kamera: -</span>
@@ -1312,7 +1322,7 @@ img{width:100%;border-radius:10px;background:#000;display:block;border:1px solid
     <select id="cls-sel"><option value="EMPTY_BG">EMPTY_BG (Bos Pist Negatifi)</option></select>
     <button class="btn btn-ok" onclick="captureSample()">Kareyi Kaydet (Space)</button>
     <div id="msg" class="msg">Hazir. Hizalama izgarasi aciliyor...</div>
-    <div style="margin-top:12px;font-size:12px;color:#93c5fd;font-weight:700;">Toplanan v3 Seti: <span id="tot-cnt">0</span> kare</div>
+    <div style="margin-top:12px;font-size:12px;color:#93c5fd;font-weight:700;">Toplanan Veri Seti: <span id="tot-cnt">0</span> kare</div>
     <div id="counts" class="counts"></div>
   </div>
 </div>
@@ -1347,11 +1357,12 @@ async function calPreset(name){
   await postCtrl("apply_camera_preset", {preset: name, save: true});
   setMsg("Kamera profili uygulandi: " + name);
 }
+function esc(v){ return String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c] || c)); }
 function renderStats(d){
   document.getElementById("tot-cnt").textContent = String(d.total || 0);
   const by = d.by_class || {};
   const keys = Object.keys(by).sort();
-  document.getElementById("counts").innerHTML = keys.length ? keys.map(k => "<div class='cnt-item'><span>" + k + "</span><b>" + by[k] + "</b></div>").join("") : "<div style='color:#64748b;font-size:12px;'>Henuz kare kaydedilmedi</div>";
+  document.getElementById("counts").innerHTML = keys.length ? keys.map(k => "<div class='cnt-item'><span>" + esc(k) + "</span><b>" + esc(by[k]) + "</b></div>").join("") : "<div style='color:#64748b;font-size:12px;'>Henuz kare kaydedilmedi</div>";
 }
 async function captureSample(){
   const cls = document.getElementById("cls-sel").value;
@@ -1482,10 +1493,12 @@ class AsyncVideoRecorder:
         self._start_ts = 0.0
         self._frames = 0
         self._fps = 18.0
+        self._video_count = 0
         self._stopped = False
         if self.video_dir is not None:
             try:
                 self.video_dir.mkdir(parents=True, exist_ok=True)
+                self._video_count = sum(1 for _ in self.video_dir.glob("*.mp4"))
             except OSError:
                 self.video_dir = None
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -1542,6 +1555,8 @@ class AsyncVideoRecorder:
             while len(files) > self.max_videos:
                 oldest = files.pop(0)
                 oldest.unlink(missing_ok=True)
+            with self._lock:
+                self._video_count = len(files)
         except OSError:
             pass
 
@@ -1588,6 +1603,8 @@ class AsyncVideoRecorder:
                         "url": f"/videos/{p.name}",
                     }
                 )
+            with self._lock:
+                self._video_count = len(items)
         except OSError:
             pass
         return items
@@ -1601,7 +1618,7 @@ class AsyncVideoRecorder:
                 "file": self._cur_file if rec else None,
                 "duration_sec": round(dur, 1),
                 "frames": int(self._frames),
-                "video_count": len(self.list_videos()),
+                "video_count": int(self._video_count),
             }
 
     def close(self):
@@ -1955,10 +1972,12 @@ def start_web_server(port, state):
                 snap_dir = state.get("snapshot_dir")
                 if snap_dir and fname == Path(fname).name and fname.endswith(".jpg"):
                     fpath = Path(snap_dir) / fname
-                    if fpath.is_file():
+                    try:
                         data = fpath.read_bytes()
                         self._send_bytes(200, "image/jpeg", data, cache_control="no-store")
                         return
+                    except OSError:
+                        pass
                 try:
                     self.send_response(404)
                     self.end_headers()
@@ -1971,15 +1990,24 @@ def start_web_server(port, state):
                 vid_dir = state.get("video_dir")
                 if vid_dir and fname == Path(fname).name and fname.endswith(".mp4"):
                     fpath = Path(vid_dir) / fname
-                    if fpath.is_file():
-                        data = fpath.read_bytes()
-                        self._send_bytes(
-                            200,
-                            "video/mp4",
-                            data,
-                            cache_control="no-store",
-                            extra_headers={"Content-Disposition": f'attachment; filename="{fname}"'},
-                        )
+                    try:
+                        fsize = fpath.stat().st_size
+                        with fpath.open("rb") as fobj:
+                            self.connection.settimeout(30.0)
+                            self.send_response(200)
+                            self.send_header("Content-Type", "video/mp4")
+                            self.send_header("Content-Length", str(fsize))
+                            self.send_header("Cache-Control", "no-store")
+                            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                            self.end_headers()
+                            while True:
+                                chunk = fobj.read(65536)
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                            self.wfile.flush()
+                        return
+                    except (OSError, *_sock_errors):
                         return
                 try:
                     self.send_response(404)
@@ -1989,6 +2017,11 @@ def start_web_server(port, state):
                 return
 
             if req_path == "/stream.mjpg":
+                try:
+                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    self.connection.settimeout(5.0)
+                except OSError:
+                    pass
                 try:
                     self.send_response(200)
                     self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")

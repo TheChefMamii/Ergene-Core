@@ -4,8 +4,8 @@ Bu belge, T3 Gemstone O1 (`TI AM67A / J722S`) üzerinde çalışan **Ergene-Core
 
 ---
 
-## ADR-01: Model Mimarisi ve Lisans Seçimi (`YOLOX-lite`, Apache-2.0 / BSD-3)
-- **Karar:** `edgeai-mmdetection` tabanlı `YOLOX-tiny-lite` (`416×416`) temel model ve Faz 2 (`exp/model-v2`) için `YOLOX-s-lite` (`416×416`).
+## ADR-01: Model Mimarisi ve Lisans Seçimi (`YOLOX-s-lite`, Apache-2.0 / BSD-3)
+- **Karar:** `edgeai-mmdetection` tabanlı **`YOLOX-s-lite` (`416×416`)** (erken Faz 1 prototipi `YOLOX-tiny-lite` yerine).
 - **Gerekçe:**
   - `ReLU` aktivasyonları ve TI-dostu katman yapısı sayesinde AM67A `C7x+MMA` hızlandırıcısında **`270/270` düğüm tek alt-graf (`subgraph_0`)** ve **`0` CPU fallback** ile çalışır.
   - `Ultralytics / AGPL-3.0` lisans çakışması riski sıfırdır; tamamen temiz Apache-2.0 / BSD-3 / MIT uyumludur.
@@ -13,7 +13,7 @@ Bu belge, T3 Gemstone O1 (`TI AM67A / J722S`) üzerinde çalışan **Ergene-Core
 
 ## ADR-02: TIDL Derleme Sürümü ve Firmware İmzası (`11_00_06_00` → `0x20250429`)
 - **Karar:** Yalnızca `edgeai-tidl-tools 11_00_06_00` ve `advanced_options:c7x_firmware_version = 11_00_00_00` kullanılır; `11_00_08_00` yasaktır.
-- **Gerekçe:** O1 kartındaki `t3-gem-o1-edgeai 11.0` RTOS C7x firmware'i yalnızca `0x20250429` ikili başlığını kabul eder. Ayrıca ilk `Conv` ve 9 tespit başı katmanı (`output_feature_16bit_names_list`) 16-bit hassasiyette tutularak INT8 kuantalama kaybı `< %1` düzeyinde sınırlandırılmıştır (`FP32 0.6308 → INT8 0.6229`).
+- **Gerekçe:** O1 kartındaki `t3-gem-o1-edgeai 11.0` RTOS C7x firmware'i yalnızca `0x20250429` ikili başlığını kabul eder. Ayrıca ilk `Conv` ve 9 tespit başı katmanı (`output_feature_16bit_names_list`: `1, 165, 166, 164, 179, 180, 178, 192, 193, 191`) 16-bit hassasiyette tutularak INT8 kuantalama kaybı `< %1` düzeyinde sınırlandırılmıştır.
 
 ## ADR-03: `UINT8` Giriş Sarmalayıcısı ve Sıfır-Kopya `PreprocessBuffer`
 - **Karar:** ONNX grafiğinin girişine `UINT8 → Cast(FLOAT)` düğümü eklenir; çalışma zamanında `engine.py` içindeki `PreprocessBuffer` yeniden tahsis yapmadan bitişik `[1, 3, 416, 416]` `uint8` tensör üretir ve düşük ışık LUT dönüşümü `cv2.resize` **sonrası** küçültülmüş ROI üzerinde yerinde (`dst=roi`) uygulanır.
@@ -21,7 +21,7 @@ Bu belge, T3 Gemstone O1 (`TI AM67A / J722S`) üzerinde çalışan **Ergene-Core
 
 ## ADR-04: Çift C7x+MMA (`4 TOPS`) Paralel İşleme ve Foveated Zoom
 - **Karar:**
-  - `degerlendir.sh` benchmark modunda 2× `TIDLExecutionProvider` oturumu paralel kuyrukla çalıştırılır (**`111.7 FPS`**, ARM CPU `1.2 FPS`'e göre **`93.1×`** hızlanma).
+  - `degerlendir.sh` benchmark modunda 2× `TIDLExecutionProvider` oturumu paralel kuyrukla çalıştırılır (**`~103 FPS`** `YOLOX-s-lite`, ARM CPU `1.2 FPS`'e göre **`86×`** hızlanma).
   - Canlı kamera modunda `c7x_1` tam kareyi tararken `c7x_2` eşzamanlı olarak pist merkez bölgesine yakınlaştırma (`--dual-zoom`) uygular; `c7x_2` tarafında beklenmedik bir IPC hatası olursa sistem otomatik tek C7x'e düşerek yayını kesmez.
   - `--display` açıkken bir önceki karenin `cv2.imshow` çizimi, yeni karenin C7x çıkarımıyla paralel yürütülür.
 

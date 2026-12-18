@@ -217,7 +217,7 @@ class FODTracker:
                 matched_dets.add(det_idx)
         return matched_dets
 
-    def update(self, boxes, scores, class_ids, now=None, frame_wh=(1280, 720), imu_shaking=False):
+    def update(self, boxes, scores, class_ids, now=None, frame_wh=(1280, 720), imu_shaking=False, empty_checker=None):
         now = time.monotonic() if now is None else float(now)
         diag = max(100.0, math.hypot(float(frame_wh[0]), float(frame_wh[1])))
         matched_tracks = set()
@@ -251,6 +251,14 @@ class FODTracker:
         for trk_idx, trk in enumerate(self.tracks):
             if trk_idx not in matched_tracks:
                 trk["misses"] += 1
+                if (
+                    trk["confirmed"]
+                    and (not imu_shaking)
+                    and callable(empty_checker)
+                    and empty_checker(trk["box"])
+                ):
+                    # Physically removed object verified against empty runway BG-REF -> clear rapidly (~0.2s)
+                    trk["misses"] += 3
             if trk["confirmed"]:
                 expired = (
                     trk["misses"] > effective_max_age
@@ -328,10 +336,14 @@ class FODTracker:
 def compute_runway_status(confirmed_tracks, classes):
     if not confirmed_tracks:
         return "CLEAR"
+    has_high = False
     for trk in confirmed_tracks:
-        if get_risk_tier(resolve_class_name(classes, trk["class_id"])) == "CRITICAL":
+        tier = get_risk_tier(resolve_class_name(classes, trk["class_id"]))
+        if tier == "CRITICAL":
             return "CLOSED_CRITICAL"
-    return "CAUTION_HIGH"
+        if tier == "HIGH":
+            has_high = True
+    return "CAUTION_HIGH" if has_high else "CAUTION_MODERATE"
 
 
 class _SpiIocTransfer(ctypes.Structure):
@@ -397,7 +409,8 @@ class ICM20948Monitor:
             self._thread = threading.Thread(target=self._loop, daemon=True)
             self._thread.start()
             print(f"ICM-20948 SPI IMU aktif: {self.dev_path}")
-        except OSError:
+        except OSError as exc:
+            print(f"ICM-20948 SPI IMU pasif ({self.dev_path}): {exc}")
             if self._fd >= 0:
                 try:
                     os.close(self._fd)
@@ -492,11 +505,12 @@ class StaticBackgroundCalibrator:
     _REF_W = 320
     _REF_H = 180
 
-    def __init__(self, duration_sec=0.0, iou_thresh=0.45, min_hits=3, score_margin=0.12, save_path=None):
+    def __init__(self, duration_sec=0.0, iou_thresh=0.45, min_hits=3, score_margin=0.12, save_path=None, edge_margin_ratio=0.10):
         self.duration_sec = max(0.0, float(duration_sec))
         self.iou_thresh = float(iou_thresh)
         self.min_hits = max(1, int(min_hits))
         self.score_margin = float(score_margin)
+        self.edge_margin_ratio = max(0.0, min(0.45, float(edge_margin_ratio)))
         self.save_path = Path(save_path) if save_path else None
         self._lock = threading.Lock()
         self._start_ts = None
@@ -506,12 +520,40 @@ class StaticBackgroundCalibrator:
         self._ref_gray = None
         self._ref_min = None
         self._ref_max = None
+        self._ref_edge_min = None
+        self._ref_edge_max = None
+        self._static_edge_mask = None
+        self._ref_dark25 = None
         self._ref_noise = None
         self._ref_frames = 0
         self._suppressed_total = 0
         self._last_diff_map = None
         if self.duration_sec <= 0.0 and self.save_path is not None:
             self._load_persisted()
+
+    def _rebuild_reference_envelopes(self):
+        if cv2 is None or self._ref_gray is None:
+            return
+        ref_u8 = np.clip(np.rint(self._ref_gray), 0, 255).astype(np.uint8)
+        self._ref_u8 = ref_u8
+        # 3x3 envelope for flat asphalt keeps small screws/nuts crisp; 9x9 on static white markings resists mat/camera bumps
+        k_env = np.ones((3, 3), np.uint8)
+        self._ref_min = cv2.erode(self._ref_gray, k_env)
+        self._ref_max = cv2.dilate(self._ref_gray, k_env)
+        self._ref_min_u8 = cv2.erode(ref_u8, k_env)
+        self._ref_max_u8 = cv2.dilate(ref_u8, k_env)
+
+        k_edge = np.ones((9, 9), np.uint8)
+        self._ref_edge_min = cv2.erode(self._ref_gray, k_edge)
+        self._ref_edge_max = cv2.dilate(self._ref_gray, k_edge)
+        self._ref_edge_min_u8 = cv2.erode(ref_u8, k_edge)
+        self._ref_edge_max_u8 = cv2.dilate(ref_u8, k_edge)
+
+        spread = (self._ref_edge_max_u8 - self._ref_edge_min_u8).max(axis=2) if ref_u8.ndim == 3 else (self._ref_edge_max_u8 - self._ref_edge_min_u8)
+        self._static_edge_mask = spread >= 26
+        noise_src = self._ref_noise if self._ref_noise is not None else np.full_like(self._ref_gray, 6.0)
+        self._ref_noise_u8 = np.clip(np.rint(noise_src), 0, 40).astype(np.uint8)
+        self._ref_dark25 = np.percentile(ref_u8[::4, ::4], 25, axis=(0, 1)).astype(np.float32) if ref_u8.ndim == 3 else None
 
     def _save_persisted(self):
         if self.save_path is None or self._ref_gray is None:
@@ -542,12 +584,18 @@ class StaticBackgroundCalibrator:
         try:
             with np.load(str(self.save_path), allow_pickle=False) as data:
                 rg = data["ref_gray"].astype(np.float32)
-                if rg.shape[:2] != (self._REF_H, self._REF_W):
+                if rg.ndim != 3 or rg.shape != (self._REF_H, self._REF_W, 3):
+                    return False
+                rmin = data["ref_min"].astype(np.float32)
+                rmax = data["ref_max"].astype(np.float32)
+                rnoise = data["ref_noise"].astype(np.float32)
+                if rmin.shape != rg.shape or rmax.shape != rg.shape or rnoise.shape != rg.shape:
                     return False
                 self._ref_gray = rg
-                self._ref_min = data["ref_min"].astype(np.float32)
-                self._ref_max = data["ref_max"].astype(np.float32)
-                self._ref_noise = data["ref_noise"].astype(np.float32)
+                self._ref_min = rmin
+                self._ref_max = rmax
+                self._ref_noise = rnoise
+                self._rebuild_reference_envelopes()
                 mb = data["mask_boxes"] if "mask_boxes" in data else np.empty((0, 4), dtype=np.float32)
                 mc = data["mask_cids"] if "mask_cids" in data else np.empty((0,), dtype=np.int64)
                 ms = data["mask_scores"] if "mask_scores" in data else np.empty((0,), dtype=np.float32)
@@ -584,6 +632,10 @@ class StaticBackgroundCalibrator:
             self._ref_gray = None
             self._ref_min = None
             self._ref_max = None
+            self._ref_edge_min = None
+            self._ref_edge_max = None
+            self._static_edge_mask = None
+            self._ref_dark25 = None
             self._ref_noise = None
             self._ref_frames = 0
             self._suppressed_total = 0
@@ -604,6 +656,10 @@ class StaticBackgroundCalibrator:
             self._ref_gray = None
             self._ref_min = None
             self._ref_max = None
+            self._ref_edge_min = None
+            self._ref_edge_max = None
+            self._static_edge_mask = None
+            self._ref_dark25 = None
             self._ref_noise = None
             self._ref_frames = 0
             self._suppressed_total = 0
@@ -626,7 +682,10 @@ class StaticBackgroundCalibrator:
         if not self.enabled or self._finalized:
             return 0.0
         self._ensure_started(now)
-        return max(0.0, self.duration_sec - (float(now) - self._start_ts))
+        start_ts = self._start_ts
+        if start_ts is None:
+            return 0.0
+        return max(0.0, self.duration_sec - (float(now) - float(start_ts)))
 
     def is_calibrating(self, now):
         if not self.enabled or self._finalized:
@@ -640,11 +699,7 @@ class StaticBackgroundCalibrator:
         if self._finalized:
             return
         self._finalized = True
-        if cv2 is not None and self._ref_gray is not None:
-            # 3x3 spatial envelope at 320x180 tolerates +/-6px vibration at 1080p without hiding small nuts
-            k_env = np.ones((3, 3), np.uint8)
-            self._ref_min = cv2.erode(self._ref_gray, k_env)
-            self._ref_max = cv2.dilate(self._ref_gray, k_env)
+        self._rebuild_reference_envelopes()
         self.masks = [
             {
                 "box": cl["box"].copy(),
@@ -658,16 +713,20 @@ class StaticBackgroundCalibrator:
         self._save_persisted()
 
     @classmethod
-    def _prep_gray(cls, frame_bgr):
+    def _prep_gray_u8(cls, frame_bgr):
         if cv2 is None or frame_bgr is None or frame_bgr.size == 0:
             return None
         fh, fw = frame_bgr.shape[:2]
-        # 2x pre-stride + INTER_AREA preserves thin wires/cables without aliasing gaps (<0.6ms at 1080p)
-        src = frame_bgr[::2, ::2] if (fw >= cls._REF_W * 4 and fh >= cls._REF_H * 4) else frame_bgr
-        small = cv2.resize(src, (cls._REF_W, cls._REF_H), interpolation=cv2.INTER_AREA)
+        src = frame_bgr[::4, ::4] if (fw >= cls._REF_W * 4 and fh >= cls._REF_H * 4) else frame_bgr
+        small = cv2.resize(src, (cls._REF_W, cls._REF_H), interpolation=cv2.INTER_LINEAR)
         if small.ndim == 2:
             small = cv2.cvtColor(small, cv2.COLOR_GRAY2BGR)
-        return cv2.GaussianBlur(small, (3, 3), 0).astype(np.float32)
+        return cv2.GaussianBlur(small, (3, 3), 0)
+
+    @classmethod
+    def _prep_gray(cls, frame_bgr):
+        u8 = cls._prep_gray_u8(frame_bgr)
+        return u8.astype(np.float32) if u8 is not None else None
 
     def observe_frame(self, frame_bgr):
         g = self._prep_gray(frame_bgr)
@@ -707,32 +766,88 @@ class StaticBackgroundCalibrator:
     def _compute_diff_map(self, frame_bgr):
         if self._ref_gray is None:
             return None
-        g = self._prep_gray(frame_bgr)
-        if g is None:
+        g_u8 = self._prep_gray_u8(frame_bgr)
+        if g_u8 is None:
             return None
-        if self._ref_min is not None and self._ref_max is not None:
-            raw_diff = np.maximum(0.0, np.maximum(g - self._ref_max, self._ref_min - g))
+
+        ref_min_u8 = getattr(self, "_ref_min_u8", None)
+        ref_max_u8 = getattr(self, "_ref_max_u8", None)
+        noise_u8 = getattr(self, "_ref_noise_u8", None)
+        if ref_min_u8 is None or ref_max_u8 is None or noise_u8 is None:
+            self._rebuild_reference_envelopes()
+            ref_min_u8 = self._ref_min_u8
+            ref_max_u8 = self._ref_max_u8
+            noise_u8 = self._ref_noise_u8
+
+        # Compensate per-channel global AE / daylight exposure shift via fast C++ LUT on dark-asphalt 25th pct
+        if self._ref_dark25 is not None and g_u8.ndim == 3:
+            g_dark = np.percentile(g_u8[::4, ::4], 25, axis=(0, 1))
+            gains = np.clip(self._ref_dark25 / np.maximum(g_dark, 12.0), 0.78, 1.28)
+            if float(np.max(np.abs(gains - 1.0))) > 0.03:
+                lut = np.empty((1, 256, 3), dtype=np.uint8)
+                idx = np.arange(256, dtype=np.float32)
+                for ch in range(3):
+                    lut[0, :, ch] = np.clip(idx * gains[ch], 0, 255).astype(np.uint8)
+                g_u8 = cv2.LUT(g_u8, lut)
+
+        raw = cv2.max(cv2.subtract(g_u8, ref_max_u8), cv2.subtract(ref_min_u8, g_u8))
+        clean3 = cv2.subtract(raw, noise_u8)
+        if clean3.ndim == 3:
+            b_ch, g_ch, r_ch = cv2.split(clean3)
+            clean = cv2.max(b_ch, cv2.max(g_ch, r_ch))
         else:
-            raw_diff = np.abs(g - self._ref_gray)
-        noise = self._ref_noise if self._ref_noise is not None else 5.0
-        clean = np.maximum(0.0, raw_diff - 1.0 * noise)
-        # Collapse 3-channel BGR diff via max-channel so colored wires (purple/blue/red) pop on dark asphalt
-        if clean.ndim == 3:
-            clean = clean.max(axis=2)
-        # Compensate slight global exposure drift via median residual
-        med = float(np.median(clean))
-        if med > 2.0 and med < 25.0:
-            clean = np.maximum(0.0, clean - med)
+            clean = clean3
+
+        if self._static_edge_mask is not None and getattr(self, "_ref_edge_min_u8", None) is not None:
+            eraw = cv2.max(cv2.subtract(g_u8, self._ref_edge_max_u8), cv2.subtract(self._ref_edge_min_u8, g_u8))
+            eclean3 = cv2.subtract(eraw, noise_u8)
+            if eclean3.ndim == 3:
+                eb, eg, er = cv2.split(eclean3)
+                eclean = cv2.max(eb, cv2.max(eg, er))
+            else:
+                eclean = eclean3
+            # Require stronger difference (0.5x weight on 9x9 envelope) strictly along static white runway markings
+            half_edge = eclean >> 1
+            clean[self._static_edge_mask] = np.minimum(clean[self._static_edge_mask], half_edge[self._static_edge_mask])
+
+        med = int(np.median(clean[::2, ::2]))
+        if 2 < med < 25:
+            clean = cv2.subtract(clean, med)
         return clean
 
-    def _extract_change_boxes(self, diff_map, orig_wh, diff_thresh=8.5, min_area_ratio=0.00003, max_area_ratio=0.22):
+    def region_looks_empty(self, box, orig_wh, diff_thresh=8.5):
+        """Returns True if pixels inside box match the calibrated empty runway (e.g. object was picked up)."""
+        with self._lock:
+            diff_map = self._last_diff_map
+            has_ref = self._ref_gray is not None and self._finalized
+        if not has_ref or diff_map is None:
+            return False
+        orig_w, orig_h = int(orig_wh[0]), int(orig_wh[1])
+        if orig_w <= 0 or orig_h <= 0:
+            return False
+        sx = self._REF_W / float(orig_w)
+        sy = self._REF_H / float(orig_h)
+        rx1 = max(0, min(self._REF_W - 1, int(box[0] * sx)))
+        ry1 = max(0, min(self._REF_H - 1, int(box[1] * sy)))
+        rx2 = max(rx1 + 1, min(self._REF_W, int(math.ceil(box[2] * sx))))
+        ry2 = max(ry1 + 1, min(self._REF_H, int(math.ceil(box[3] * sy))))
+        roi = diff_map[ry1:ry2, rx1:rx2]
+        if roi.size == 0:
+            return False
+        max_v = float(roi.max())
+        p97 = float(np.percentile(roi, 97))
+        frac12 = float(np.mean(roi >= 12))
+        return p97 < 14.0 and (max_v < 30.0 or frac12 < 0.035)
+
+    def _extract_change_boxes(self, diff_map, orig_wh, diff_thresh=8.5, min_area_ratio=0.00010, max_area_ratio=0.22):
         if cv2 is None or diff_map is None:
             return []
-        fg = (diff_map >= float(diff_thresh)).astype(np.uint8) * 255
-        # Mask outer 10% left/right floor-tile edges so shadows outside the runway never hijack auto-label/zoom
-        margin_x = max(1, int(self._REF_W * 0.10))
-        fg[:, :margin_x] = 0
-        fg[:, self._REF_W - margin_x :] = 0
+        _, fg = cv2.threshold(diff_map, int(diff_thresh), 255, cv2.THRESH_BINARY)
+        # Mask outer left/right floor-tile edges (configurable via edge_margin_ratio) so outside shadows never hijack auto-label/zoom
+        if self.edge_margin_ratio > 0.0:
+            margin_x = max(1, int(self._REF_W * self.edge_margin_ratio))
+            fg[:, :margin_x] = 0
+            fg[:, self._REF_W - margin_x :] = 0
         # Use 2x2 open (preserves 1.5px thin screws/nails at 320x180!) + 5x5 close
         k_open = np.ones((2, 2), np.uint8)
         k_close = np.ones((5, 5), np.uint8)
@@ -753,8 +868,8 @@ class StaticBackgroundCalibrator:
                 continue
             rx, ry, rw, rh = cv2.boundingRect(cnt)
             roi = diff_map[ry : ry + rh, rx : rx + rw]
-            peak = float(np.percentile(roi, 90)) if roi.size > 0 else 0.0
-            if peak < diff_thresh:
+            peak = float(cv2.minMaxLoc(roi)[1]) if roi.size > 0 else 0.0
+            if peak < diff_thresh + 2.0:
                 continue
             pad_x = max(6.0, rw * sx * 0.12)
             pad_y = max(6.0, rh * sy * 0.12)
@@ -838,10 +953,11 @@ class StaticBackgroundCalibrator:
                     ry2 = max(ry1 + 1, min(self._REF_H, int(math.ceil(b[3] * sy))))
                     roi = diff_map[ry1:ry2, rx1:rx2]
                     if roi.size > 0:
-                        p88 = float(np.percentile(roi, 88))
-                        changed_frac = float(np.mean(roi >= diff_thresh))
-                        # If almost nothing changed inside the box compared to the clean runway, it is static background
-                        if p88 < diff_thresh or changed_frac < 0.04:
+                        max_v = float(roi.max())
+                        p97 = float(np.percentile(roi, 97))
+                        frac12 = float(np.mean(roi >= 12))
+                        # If pixels inside the box still match the calibrated empty runway, suppress stripe/bg hallucinations
+                        if p97 < 14.0 and (max_v < 30.0 or frac12 < 0.035):
                             is_pixel_static = True
                 if is_mask_ghost or is_pixel_static:
                     suppressed += 1

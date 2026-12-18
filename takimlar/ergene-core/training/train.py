@@ -11,16 +11,20 @@ work_dir = "{work_dir}"
 classes = {classes_tuple}
 data_root = "{data_root}"
 max_epochs = {epochs}
-num_last_epochs = 10
+num_last_epochs = {num_last_epochs}
 export_onnx_model = True
 img_scale = (416, 416)
+base_lr = {lr}
 
 optim_wrapper = dict(
-    optimizer=dict(lr={lr}),
+    optimizer=dict(lr=base_lr),
 )
 
 model = dict(
-    bbox_head=dict(num_classes={num_classes}),
+    bbox_head=dict(
+        num_classes={num_classes},
+        loss_cls=dict(type="CrossEntropyLoss", use_sigmoid=True, reduction="sum", loss_weight={loss_cls_weight}),
+    ),
     data_preprocessor=dict(
         batch_augments=[
             dict(
@@ -46,6 +50,21 @@ train_pipeline = [
         ratio_range=(0.8, 1.4),
         pad_val=114.0,
     ),
+    dict(type="YOLOXHSVRandomAug", hue_delta=10, saturation_delta=45, value_delta=45),
+    dict(type="RandomFlip", prob=0.5),
+    dict(type="Resize", scale=img_scale, keep_ratio=True),
+    dict(
+        type="Pad",
+        pad_to_square=True,
+        pad_val=dict(img=(114.0, 114.0, 114.0)),
+    ),
+    dict(type="FilterAnnotations", min_gt_bbox_wh=(1, 1), keep_empty=True),
+    dict(type="PackDetInputs"),
+]
+
+train_pipeline_stage2 = [
+    dict(type="LoadImageFromFile"),
+    dict(type="LoadAnnotations", with_bbox=True),
     dict(type="YOLOXHSVRandomAug", hue_delta=10, saturation_delta=45, value_delta=45),
     dict(type="RandomFlip", prob=0.5),
     dict(type="Resize", scale=img_scale, keep_ratio=True),
@@ -108,7 +127,24 @@ test_dataloader = val_dataloader
 val_evaluator = dict(type="CocoMetric", ann_file="{val_ann}", metric="bbox")
 test_evaluator = val_evaluator
 train_cfg = dict(max_epochs=max_epochs, type="EpochBasedTrainLoop", val_interval=5)
-base_lr = {lr}
+param_scheduler = [
+    dict(type="mmdet.QuadraticWarmupLR", by_epoch=True, begin=0, end=min(3, max(1, max_epochs // 10)), convert_to_iter_based=True),
+    dict(
+        type="CosineAnnealingLR",
+        eta_min=base_lr * 0.05,
+        begin=min(3, max(1, max_epochs // 10)),
+        T_max=max(1, max_epochs - num_last_epochs),
+        end=max(1, max_epochs - num_last_epochs),
+        by_epoch=True,
+        convert_to_iter_based=True,
+    ),
+    dict(type="ConstantLR", by_epoch=True, factor=1, begin=max(1, max_epochs - num_last_epochs), end=max_epochs),
+]
+custom_hooks = [
+    dict(type="YOLOXModeSwitchHook", num_last_epochs=num_last_epochs, priority=48),
+    dict(type="SyncNormHook", priority=48),
+    dict(type="EMAHook", ema_type="ExpMomentumEMA", momentum=0.0002, update_buffers=True, priority=49),
+]
 load_from = "{pretrained_ckpt}"
 """
 
@@ -131,7 +167,10 @@ def main():
     parser.add_argument("--classes", required=True)
     parser.add_argument("--pretrained", required=True)
     parser.add_argument("--work-dir", required=True)
+    parser.add_argument("--arch", choices=["yolox_s_lite", "yolox_tiny_lite"], default="yolox_s_lite")
     parser.add_argument("--epochs", type=int, default=45)
+    parser.add_argument("--num-last-epochs", type=int, default=10)
+    parser.add_argument("--loss-cls-weight", type=float, default=1.5)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=0.005)
     parser.add_argument("--gpus", type=int, default=1)
@@ -141,13 +180,15 @@ def main():
     work_dir.mkdir(parents=True, exist_ok=True)
     classes = load_classes(args.classes)
 
-    base_cfg = Path(args.edgeai_mmdet).resolve() / "configs_edgeailite" / "yolox" / "yolox_tiny_lite.py"
+    base_cfg = Path(args.edgeai_mmdet).resolve() / "configs_edgeailite" / "yolox" / f"{args.arch}.py"
     cfg_text = MMDET_CONFIG_TEMPLATE.format(
         base_cfg=str(base_cfg),
         work_dir=str(work_dir),
         classes_tuple=repr(classes),
         data_root=str(Path(args.data_root).resolve()),
         epochs=args.epochs,
+        num_last_epochs=min(args.num_last_epochs, max(1, args.epochs // 2)),
+        loss_cls_weight=args.loss_cls_weight,
         lr=args.lr,
         num_classes=len(classes),
         train_ann=str(Path(args.train_ann).resolve()),
@@ -157,7 +198,7 @@ def main():
         pretrained_ckpt=str(Path(args.pretrained).resolve()),
     )
 
-    cfg_file = work_dir / "fod_yolox_tiny_lite.py"
+    cfg_file = work_dir / f"fod_{args.arch}.py"
     cfg_file.write_text(cfg_text.strip() + "\n", encoding="utf-8")
 
     train_script = Path(args.edgeai_mmdet).resolve() / "tools" / "train.py"

@@ -101,6 +101,39 @@ class TestStaticBackgroundPersistence(unittest.TestCase):
             self.assertFalse(cal2.has_pixel_reference)
             self.assertFalse(bg_path.is_file())
 
+    def test_bg_ref_suppresses_static_stripes_and_clears_removed_objects(self):
+        """Bos pistte serit kalintilarinin elendigini ve alinan cismin hizla silindigini dogrular."""
+        empty = np.full((360, 640, 3), (30, 30, 30), dtype=np.uint8)
+        empty[260:340, 290:350] = (210, 210, 210)  # white runway marking
+        cal = trk_mod.StaticBackgroundCalibrator(duration_sec=0.05)
+        cal.trigger_calibration(duration_sec=0.05, now=1.0)
+        for _ in range(5):
+            cal.observe_frame(empty)
+        cal._finalize()
+
+        # Slightly brighter drifted empty frame + false LuggageTag box over the white stripe -> must suppress!
+        drifted_empty = np.clip(empty.astype(np.float32) * 1.08 + 2.0, 0, 255).astype(np.uint8)
+        stripe_box = np.array([[285.0, 255.0, 355.0, 345.0]], dtype=np.float32)
+        fb, fs, fc, sup, ch = cal.filter_with_frame(
+            drifted_empty, stripe_box, np.array([0.60], np.float32), np.array([13], np.int64), now=2.0
+        )
+        self.assertEqual(len(fb), 0)
+        self.assertEqual(sup, 1)
+
+        # Put real Bolt on empty runway, track it, then remove it -> clears in <= 3 frames with empty_checker!
+        with_bolt = drifted_empty.copy()
+        with_bolt[100:140, 120:170] = (40, 120, 230)
+        bolt_box = np.array([115.0, 95.0, 175.0, 145.0], dtype=np.float32)
+        ft = trk_mod.FODTracker(high_thresh=0.25, min_hits=1, max_age=10)
+        cal.filter_with_frame(with_bolt, np.array([bolt_box]), np.array([0.85], np.float32), np.array([3], np.int64), now=3.0)
+        res_on = ft.update([bolt_box], [0.85], [3], now=3.0, frame_wh=(640, 360), empty_checker=lambda b: cal.region_looks_empty(b, (640, 360)))
+        self.assertEqual(len(res_on), 1)
+
+        cal.filter_with_frame(drifted_empty, np.empty((0, 4), np.float32), np.empty((0,), np.float32), np.empty((0,), np.int64), now=3.1)
+        for k in range(3):
+            res_off = ft.update([], [], [], now=3.2 + k * 0.1, frame_wh=(640, 360), empty_checker=lambda b: cal.region_looks_empty(b, (640, 360)))
+        self.assertEqual(len(res_off), 0)
+
 
 class TestChamsOverlay(unittest.TestCase):
     def test_chams_overlay_renders_clean_silhouette(self):
@@ -183,6 +216,91 @@ class TestCameraISPController(unittest.TestCase):
             r_snap = isp2.reset(persist=True)
             self.assertFalse(r_snap["settings"]["flip_h"])
             self.assertEqual(r_snap["settings"]["rotate_deg"], 0)
+
+    def test_non_csi_default_avoids_double_gamma(self):
+        """HATA-01 regresyon testi: non-CSI (USB/video) kaynaklarda cift-gamma uygulanmamali."""
+        import camera as cam_mod
+
+        isp = cam_mod.CameraISPController(config_path=None, is_raw_csi=False)
+        self.assertAlmostEqual(isp.snapshot()["settings"]["gamma"], 1.0, places=2)
+        self.assertAlmostEqual(isp.snapshot()["settings"]["vibrance"], 1.0, places=2)
+        frame = np.full((120, 160, 3), (60, 100, 140), dtype=np.uint8)
+        out = isp.apply_to_frame(frame, is_raw_csi=False)
+        self.assertTrue(np.array_equal(out, frame))
+
+        # set_source_type(False) on default CSI instance should also neutralize gamma/vibrance
+        isp_csi = cam_mod.CameraISPController(config_path=None, is_raw_csi=True)
+        isp_csi.set_source_type(False)
+        out2 = isp_csi.apply_to_frame(frame, is_raw_csi=False)
+        self.assertTrue(np.array_equal(out2, frame))
+
+
+class TestHatalarRegressions(unittest.TestCase):
+    def test_concurrent_clear_and_status_snapshot_no_typeerror(self):
+        """HATA-02 regresyon testi: eszamanli clear_calibration() + status_snapshot() cokmemeli."""
+        import threading
+
+        cal = trk_mod.StaticBackgroundCalibrator(duration_sec=2.0)
+        errors = []
+
+        def worker_clear():
+            try:
+                for i in range(60):
+                    cal.trigger_calibration(duration_sec=2.0, now=10.0 + i * 0.01)
+                    cal.clear_calibration()
+            except Exception as exc:
+                errors.append(exc)
+
+        def worker_read():
+            try:
+                for i in range(120):
+                    snap = cal.status_snapshot(10.0 + i * 0.01)
+                    self.assertIn("remaining_sec", snap)
+                    _ = cal.remaining_sec(10.0 + i * 0.01)
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=worker_clear)
+        t2 = threading.Thread(target=worker_read)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+        self.assertEqual(errors, [])
+
+    def test_corrupt_2d_bg_ref_npz_rejected_cleanly(self):
+        """HATA-03 regresyon testi: eski 2D gri bg_ref.npz cokmeden reddedilmeli."""
+        with tempfile.TemporaryDirectory() as tmp:
+            npz_path = Path(tmp) / "bg_ref.npz"
+            arr2d = np.full((180, 320), 50.0, dtype=np.float32)
+            np.savez_compressed(
+                str(npz_path),
+                ref_gray=arr2d,
+                ref_min=arr2d,
+                ref_max=arr2d,
+                ref_noise=np.full((180, 320), 6.0, dtype=np.float32),
+            )
+            cal = trk_mod.StaticBackgroundCalibrator(duration_sec=0.0, save_path=npz_path)
+            self.assertFalse(cal.has_pixel_reference)
+
+    def test_coco_map_ann_id_ge_1_and_numpy_parity(self):
+        """HATA-04 regresyon testi: ann_id >= 1 ile evaluate_coco_map ve numpy surumu esit cikmali."""
+        import engine as eng_mod
+
+        coco_gt = {
+            "images": [{"id": 1, "width": 640, "height": 480, "file_name": "test_000000.jpg"}],
+            "annotations": [
+                {"id": 1, "image_id": 1, "category_id": 0, "bbox": [100.0, 100.0, 80.0, 60.0], "area": 4800.0, "iscrowd": 0}
+            ],
+            "categories": [{"id": 0, "name": "Tape"}],
+        }
+        coco_dt = [{"image_id": 1, "category_id": 0, "bbox": [100.0, 100.0, 80.0, 60.0], "score": 0.92}]
+        m50_np, m5095_np, ar_np = eng_mod.evaluate_coco_map_numpy(coco_gt, coco_dt)
+        m50_ev, m5095_ev, ar_ev = eng_mod.evaluate_coco_map(coco_gt, coco_dt)
+        self.assertAlmostEqual(m50_np, 1.0, places=3)
+        self.assertAlmostEqual(m50_ev, m50_np, places=3)
+        self.assertAlmostEqual(m5095_ev, m5095_np, places=3)
+        self.assertAlmostEqual(ar_ev, ar_np, places=3)
 
 
 if __name__ == "__main__":

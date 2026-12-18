@@ -1,5 +1,7 @@
 # Ergene-Core — 31 Sınıf Metrik, Zorluk ve Risk Katmanı Analizi
 
+> **Tarihçe Notu:** Aşağıdaki sınıf bazlı `AP@0.5` dökümü erken `v1` (`YOLOX-tiny-lite`) temel analizi olup 31 sınıflı ince taneli FOD probleminin yapısını belgelemektedir. Güncel `YOLOX-s-lite` gerçek O1 sonuçları için [DENEY_RAPORU.md](DENEY_RAPORU.md) belgesine bakınız.
+
 Bu rapor, sızıntısız 300 görüntülük `test-seti/` (FOD-A, 31 sınıfın tamamı dengeli temsil edilir) üzerinde **sınıf bazlı `AP@0.5`** performansını ve 31 sınıflı ince taneli (*fine-grained*) FOD algılamanın neden tek veya 2 sınıflı algılama metrikleriyle doğrudan aynı ölçekte okunmaması gerektiğini belgeler.
 
 ---

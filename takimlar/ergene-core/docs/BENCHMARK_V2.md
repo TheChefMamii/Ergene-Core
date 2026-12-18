@@ -1,5 +1,7 @@
-# Ergene-Core — Faz 2 (`exp/model-v2`) Deney 1 Raporu
+# Ergene-Core — Faz 2 (`exp/model-v2`) Tarihçe: Deney 1 & 2 Raporu
 
+> **Tarihçe Notu:** Bu belge `YOLOX-tiny-lite` → `YOLOX-s-lite v2` geçişine ait erken Faz 2 deney kayıtlarını içerir. Güncel teslim modeli ve gerçek T3 Gemstone O1 sonuçları için [DENEY_RAPORU.md](DENEY_RAPORU.md) belgesine bakınız.
+>
 > **Dal:** `exp/model-v2` (izole deney dalı; `dev-opt` ve `main` korunmuştur)  
 > **Derleyici / Hedef:** `edgeai-tidl-tools 11_00_06_00`, `AM67A` (`c7x_firmware_version=11_00_00_00`), ağ ikili başlığı `0x20250429`  
 > **Veri Hijyeni:** Kalibrasyon yalnızca `training/leakfree_split.json -> calib_ids` (64 görüntü) üzerinden yapılmıştır; `test-seti/` (300 görüntü) eğitim ve kalibrasyonda hiç kullanılmamıştır (`disjoint = True`).

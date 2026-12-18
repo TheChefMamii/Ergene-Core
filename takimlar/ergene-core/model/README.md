@@ -1,10 +1,10 @@
 # Model Dosyaları
 
-Bu klasör T3 Gemstone O1 (`TI AM67A`) için derlenmiş **`YOLOX-s-lite v7` (`24` fiziksel FOD sınıfı + çoklu-nesne Copy-Paste & açı artırma + `c7x_2` zoom veri seti)** FOD tespit modelini ve TIDL artifact dosyalarını içerir.
+Bu klasör T3 Gemstone O1 (`TI AM67A`) için derlenmiş **`YOLOX-s-lite v9` (`24` fiziksel FOD sınıfı + sürekli `0–360°` açı döndürmeli çoklu-nesne Copy-Paste + `Hammer`/`Screw`/`Bolt` ayrımı + `c7x_2` zoom veri seti)** FOD tespit modelini ve TIDL artifact dosyalarını içerir.
 
 ## Dosya Yapısı
 
-- `model.onnx` — Eğitilmiş `YOLOX-s-lite v7` ONNX modeli (`416×416` BGR `uint8` giriş → dahili `Cast` ile tam-graf C7x aktarımı, ~34 MB)
+- `model.onnx` — Eğitilmiş `YOLOX-s-lite v9` ONNX modeli (`416×416` BGR `uint8` giriş → dahili `Cast` ile tam-graf C7x aktarımı, ~34 MB)
 - `model.prototxt` — TIDL Meta-Arch 6 tespit başı tanımı (`confidence_threshold: 0.01`, `nms_threshold: 0.65`, `top_k: 500`, `keep_top_k: 200`)
 - `artifacts/` — TI AM67A (`11_00_06_00`, `c7x_firmware_version=11_00_00_00`, başlık imzası `0x20250429`) için derlenmiş INT8 + 16-bit karma hassasiyet TIDL alt grafik dosyaları (`270/270` düğüm, `1` alt grafik, `0` CPU fallback, ~11 MB)
 - `siniflar.txt` — 31 FOD sınıf adı (`test-seti/siniflar.txt` ile birebir aynı sıra)
@@ -17,8 +17,8 @@ Bu klasör T3 Gemstone O1 (`TI AM67A`) için derlenmiş **`YOLOX-s-lite v7` (`24
 - **Sınıf sayısı:** 31 (FOD-A v2.1 + 2.000 sızıntısız boş zemin negatifi + 68 temiz tekil 1080p fiziksel pist karesi + 450 dönüşümlü çoklu-FOD sahnesi + 144 yakınlaştırılmış `c7x_2` kırpması, toplam 24/24 fiziksel sınıf)
 - **Niceleme:** INT8 per-channel PTQ (`quantization_scale_type=4`) + ilk konvolüsyon ve 9 tespit başı katmanında (`1, 165, 166, 164, 179, 180, 178, 192, 193, 191`) 16-bit karma hassasiyet (35 sızıntısız kalibrasyon örneği)
 - **Gerçek T3 Gemstone O1 Silikon Sonucu (`olcum/calistir.py` / `degerlendir.sh`, 300 test görüntüsü, internetsiz):**
-  - **31-Sınıf:** `mAP@0.5 = 0.6618` (`mAP@0.5:0.95 = 0.5372`, `AR@100 = 0.6150`)
-  - **1-Sınıf FOD Konumlandırma:** **`fod_ap_50 = 0.9676` (`%96.76`)** (`fod_ap_50_95 = 0.7628`, `fod_ar_100 = 0.8153`)
-  - **Bağımsız Fiziksel Pist Testi (`27` taze 1080p kare, 0 eğitim sızıntısı):** **`23/23` (`%100`)** FOD yakalama, **`20/23` (`%87.0`)** tam sınıf (`v4: %26.1`, `v5: %82.6`), **`0/4` (`%0`)** boş pist yanlış alarmı; canlı 8-cisimli zorlu test fotoğrafında **tek karede `8/8` (`%100`)** FOD tespiti.
-  - **Hız & Bellek:** **`103.2 FPS`** (`calistirma_sn: 11.84 sn`, `kurulum_sn: 2.3 sn`), ortalama **`17.7 ms`** (`p95: 19.7 ms`), saf C7x **`15.65 ms`**, `270/270` C7x, `0` CPU fallback, `DDR_SHARED_MEM: 16 alloc / 16 free / 0 open`.
-- **FP32 Referans (`test-seti/`):** `31-sınıf mAP@0.5 = 0.6655` (`1-sınıf FOD AP@0.5 = 0.9709`).
+  - **31-Sınıf:** `mAP@0.5 = 0.6504` (`mAP@0.5:0.95 = 0.5273`, `AR@100 = 0.6073`)
+  - **1-Sınıf FOD Konumlandırma:** **`fod_ap_50 = 0.9744` (`%97.44`)** (`fod_ap_50_95 = 0.7764`, `fod_ar_100 = 0.8283`)
+  - **Bağımsız Fiziksel Pist Testi (`27` taze 1080p kare, 0 eğitim sızıntısı):** **`23/23` (`%100`)** FOD yakalama, **`21/23` (`%91.3`)** tam sınıf (`v4: %26.1`, `v5: %82.6`, `v7: %87.0`), **`0/4` (`%0`)** boş pist yanlış alarmı; canlı 8-cisimli test fotoğrafında **tek karede `8/8` (`%100`)** FOD tespiti (`Screw 0.788`) ve yatay çekiç testinde **`Hammer 0.927`**.
+  - **Hız & Bellek:** **`105.2 FPS`** (`calistirma_sn: 11.74 sn`, `kurulum_sn: 2.25 sn`), ortalama **`17.4 ms`** (`p95: 18.2 ms`), saf C7x **`15.53 ms`**, `270/270` C7x, `0` CPU fallback, `0` DMA sızıntısı.
+- **FP32 Referans (`test-seti/`):** `31-sınıf mAP@0.5 = 0.6582` (`1-sınıf FOD AP@0.5 = 0.9767`).

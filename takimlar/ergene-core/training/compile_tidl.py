@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YOLOX-tiny-lite ONNX modelini uint8 giris + 16-bit karma hassasiyetle TI AM67A TIDL'a derler.
+"""YOLOX-s-lite ONNX modelini uint8 giris + 16-bit karma hassasiyetle TI AM67A TIDL'a derler.
 
 Gereksinimler (x86_64 derleme ortami):
 - TI edgeai-tidl-tools 11_00_06_00 (TIDL_TOOLS_PATH tanimli)
@@ -19,18 +19,18 @@ import onnx
 from onnx import TensorProto, helper
 import onnxruntime as ort
 
-# Ilk konvolusyon ve 9 tespit basi cikis katmani icin 16-bit karma hassasiyet listesi
+# Ilk konvolusyon ve 9 tespit basi cikis katmani (conv_cls/conv_reg/conv_obj) icin 16-bit karma hassasiyet listesi
 MIXED_PRECISION_16BIT_LAYERS = [
     "1",
-    "167",
-    "181",
-    "194",
     "165",
     "166",
+    "164",
     "179",
     "180",
+    "178",
     "192",
     "193",
+    "191",
 ]
 
 

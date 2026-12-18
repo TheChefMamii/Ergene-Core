@@ -672,7 +672,6 @@ def build_session_pool(model_path, use_tidl=True, artifacts_dir=None, cores="aut
     want_dual = cores_str == "2" or (
         cores_str == "auto"
         and active_provider == "TIDLExecutionProvider"
-        and not os.environ.get("TIDL_TOOLS_PATH")
         and platform.machine().lower() in ("aarch64", "arm64")
     )
 
@@ -1030,7 +1029,7 @@ def run_benchmark(
         sessions.clear()
         gc.collect()
 
-    ann_id = 0
+    ann_id = 1
     prep_latencies = []
     post_latencies = []
     for item in slot_results:
@@ -1038,7 +1037,7 @@ def run_benchmark(
             continue
         img_file, orig_wh, boxes, scores, class_ids, infer_ms, c7x_ms, prep_ms, post_ms = item
         w, h = orig_wh
-        img_id = len(coco_gt["images"])
+        img_id = len(coco_gt["images"]) + 1
         coco_gt["images"].append({"id": img_id, "width": w, "height": h, "file_name": img_file.name})
         latencies.append(infer_ms)
         prep_latencies.append(prep_ms)
@@ -1120,7 +1119,7 @@ def run_benchmark(
     if post_latencies:
         ek_metrikler["postprocess_ort_ms"] = round(float(np.mean(post_latencies)), 3)
 
-    if artifacts_dir:
+    if artifacts_dir and active_cores > 0:
         art_p = Path(artifacts_dir)
         meta_p = art_p / "onnxrtMetaData.txt"
         allowed_p = art_p / "allowedNode.txt"
