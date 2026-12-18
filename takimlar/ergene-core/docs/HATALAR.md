@@ -12,7 +12,7 @@
 
 ## P1 — Yüksek Öncelikli Kod, Çalışma Zamanı ve Tekrarlanabilirlik Hataları
 
-### [ ] HATA-01: USB Kamera ve Video Dosyalarında Çift-Gamma (`x^0.52`) + Aşırı Canlılık Bozulması
+### [x] HATA-01: USB Kamera ve Video Dosyalarında Çift-Gamma (`x^0.52`) + Aşırı Canlılık Bozulması
 - **Dosyalar:**
   - `takimlar/ergene-core/src/camera.py` (satır `22–45`, `111–134`, `262–271`, `299–365`)
   - `takimlar/ergene-core/src/infer.py` (satır `428–433`, `813–814`)
@@ -29,7 +29,7 @@
 
 ---
 
-### [ ] HATA-02: `StaticBackgroundCalibrator` Lock Dışı Çağrı → Canlı Yayında `TypeError` Çökme Riski
+### [x] HATA-02: `StaticBackgroundCalibrator` Lock Dışı Çağrı → Canlı Yayında `TypeError` Çökme Riski
 - **Dosyalar:**
   - `takimlar/ergene-core/src/infer.py` (satır `844`, `879`, `990–994`)
   - `takimlar/ergene-core/src/tracker.py` (satır `564–638`)
@@ -44,7 +44,7 @@
 
 ---
 
-### [ ] HATA-03: `bg_ref.npz` 2D/3D Şekil Çökmesi ve ISP Geometri Değişiminde Bayat `BG-REF`
+### [x] HATA-03: `bg_ref.npz` 2D/3D Şekil Çökmesi ve ISP Geometri Değişiminde Bayat `BG-REF`
 - **Dosyalar:**
   - `takimlar/ergene-core/src/tracker.py` (satır `539–562`, `707–726`)
   - `takimlar/ergene-core/src/infer.py` (satır `572–592`)
@@ -58,7 +58,7 @@
 
 ---
 
-### [ ] HATA-04: `engine.py` `ann_id = 0` (`pycocotools` İlk Görüntü False-Positive Bugı)
+### [x] HATA-04: `engine.py` `ann_id = 0` (`pycocotools` İlk Görüntü False-Positive Bugı)
 - **Dosya:** `takimlar/ergene-core/src/engine.py` (satır `1033–1084`)
 - **Kök Neden:**
   - `run_benchmark()` içinde COCO GT anotasyon kimlikleri `ann_id = 0` ile başlıyor (`L1033`). (`training/split_foda.py:63` doğru şekilde `ann_id = 1` kullanıyor ama `engine.py` unutulmuş.)
@@ -70,7 +70,7 @@
 
 ---
 
-### [ ] HATA-05: Kamera Yeniden Bağlanınca ISP Kopması, `--camera auto` 1080p Yoksayması ve Ölü Kod
+### [x] HATA-05: Kamera Yeniden Bağlanınca ISP Kopması, `--camera auto` 1080p Yoksayması ve Ölü Kod
 - **Dosyalar:**
   - `takimlar/ergene-core/src/camera.py` (satır `684–720`, `790–860`)
   - `takimlar/ergene-core/src/infer.py` (satır `672–678`)
@@ -85,7 +85,7 @@
 
 ---
 
-### [ ] HATA-06: Web "Oto AWB" Düğmesinin Post-ISP Kareyi Okuyarak Salınım Yapması
+### [x] HATA-06: Web "Oto AWB" Düğmesinin Post-ISP Kareyi Okuyarak Salınım Yapması
 - **Dosyalar:**
   - `takimlar/ergene-core/src/infer.py` (satır `584–589`, `905`)
   - `takimlar/ergene-core/src/camera.py` (satır `272–285`)
@@ -97,7 +97,7 @@
 
 ---
 
-### [ ] HATA-07: `training/compile_tidl.py` 16-Bit Katman Listesi Hatası (`conv_cls` Eksik!)
+### [x] HATA-07: `training/compile_tidl.py` 16-Bit Katman Listesi Hatası (`conv_cls` Eksik!)
 - **Dosya:** `takimlar/ergene-core/training/compile_tidl.py` (satır `2`, `22–34`, `84–86`)
 - **Kök Neden (ONNX Grafıyla Doğrulandı):**
   - `model/model.onnx` içinde düğüm adları:
@@ -112,7 +112,7 @@
 
 ---
 
-### [ ] HATA-08: `training/train.py` Hâlâ `YOLOX-tiny-lite` (v1) Sabit Kodlu + MMDet 3.x Config Eksikleri
+### [x] HATA-08: `training/train.py` Hâlâ `YOLOX-tiny-lite` (v1) Sabit Kodlu + MMDet 3.x Config Eksikleri
 - **Dosya:** `takimlar/ergene-core/training/train.py` (satır `13–59`, `124–165`)
 - **Kök Neden:**
   1. Satır `144` `yolox_tiny_lite.py` sabit kodlu (`YOLOX-s-lite` seçeneği yok).
@@ -125,7 +125,7 @@
 
 ## P2 — Orta Öncelikli Performans, Web/UI, Metrik ve Belge Hataları
 
-### [ ] HATA-09: Sıcak Kare Döngüsünde Her Karede 2× Disk `glob("*.mp4") + stat()`
+### [x] HATA-09: Sıcak Kare Döngüsünde Her Karede 2× Disk `glob("*.mp4") + stat()`
 - **Dosyalar:**
   - `takimlar/ergene-core/src/web_radar.py` (satır `1575–1606`)
   - `takimlar/ergene-core/src/infer.py` (satır `930`, `1024`)
@@ -138,7 +138,7 @@
 
 ---
 
-### [ ] HATA-10: `AsyncJpegEncoder` Kalitesi `infer.py:666` Tarafından `88 → 76` Eziliyor
+### [x] HATA-10: `AsyncJpegEncoder` Kalitesi `infer.py:666` Tarafından `88 → 76` Eziliyor
 - **Dosyalar:**
   - `takimlar/ergene-core/src/web_radar.py` (satır `1773`: varsayılan `quality=88`)
   - `takimlar/ergene-core/src/infer.py` (satır `666`: `AsyncJpegEncoder(web_state, quality=76)`)
@@ -147,7 +147,7 @@
 
 ---
 
-### [ ] HATA-11: `/videos/` ve `/snapshots/` HTTP Uç Noktalarında OOM / Timeout / TOCTOU
+### [x] HATA-11: `/videos/` ve `/snapshots/` HTTP Uç Noktalarında OOM / Timeout / TOCTOU
 - **Dosya:** `takimlar/ergene-core/src/web_radar.py` (satır `1953–1989`)
 - **Kök Neden:**
   1. `if fpath.is_file(): data = fpath.read_bytes()` arasında dosya silinirse (TOCTOU) yakalanmayan `FileNotFoundError`/`OSError` oluşur.
@@ -158,7 +158,7 @@
 
 ---
 
-### [ ] HATA-12: `engine.py` `--cpu-only` Modunda Bile `c7x_dugum_sayisi: 270` Raporluyor + `TIDL_TOOLS_PATH` Tuzağı
+### [x] HATA-12: `engine.py` `--cpu-only` Modunda Bile `c7x_dugum_sayisi: 270` Raporluyor + `TIDL_TOOLS_PATH` Tuzağı
 - **Dosya:** `takimlar/ergene-core/src/engine.py` (satır `672–677`, `1123–1149`)
 - **Kök Neden:**
   1. `L1123`: `if artifacts_dir:` kontrolü `active_cores > 0` şartı aramadığı için `--cpu-only` ile çalışırken bile `sonuc.json` içine `"c7x_dugum_sayisi": 270, "cpu_fallback_dugum": 0` yazılıyor (yanıltıcı metrik).
@@ -169,7 +169,7 @@
 
 ---
 
-### [ ] HATA-13: `hybrid_fod=True` Varsayılanı Kendi Ablasyon Sonucuyla Çelişiyor
+### [x] HATA-13: `hybrid_fod=True` Varsayılanı Kendi Ablasyon Sonucuyla Çelişiyor
 - **Dosyalar:**
   - `takimlar/ergene-core/src/infer.py` (satır `410`, `1147`, `1178`)
   - `takimlar/ergene-core/src/web_radar.py` (satır `405`)
@@ -179,7 +179,7 @@
 
 ---
 
-### [ ] HATA-14: `docs/` Belgelerindeki Sürüm Dağınıklığı ve Geçici İç Plan Dosyası
+### [x] HATA-14: `docs/` Belgelerindeki Sürüm Dağınıklığı ve Geçici İç Plan Dosyası
 > **Hatırlatma:** `takimlar/ergene-core/README.md` dosyasına **DOKUNMA**; sadece aşağıdaki `docs/` ve alt-klasör README'leri kapsamda.
 - **Bulgular:**
   1. `takimlar/ergene-core/docs/KOORDINASYON_PLAN.md`: Satır 7'de *"Final tesliminden önce bu dosya `git rm` ile temizlenecek"* yazıyor — geçici çoklu-ajan iç belgesi (`Ajan A / Ajan B / win-opt / ubuntu-opt`), kaldırılmalı.
@@ -191,13 +191,13 @@
 
 ## P3 — Düşük Öncelikli İyileştirmeler
 
-- [ ] **HATA-15 (`web_radar.py:357, 490, 1285, 1315` & `infer.py:467`):** Backend'de hiç olmayan `"Konum (VIO / Kamera): Sabit kamera (VIO pasif)"` alanını temizle veya sadeleştir; `/calibrate` sayfasındaki eski `"v3 Oto-Etiket Stüdyosu"` / `"Toplanan v3 Seti"` metinlerini sürüm-bağımsız yap ve `CALIBRATE_HTML:1354`'te `esc()` kullan.
-- [ ] **HATA-16 (`infer.py:640-660`):** İlk kare gelmeden önce `web_state["status"]` başlangıç sözlüğüne `"overlay_mode": "chams"` ve `"camera_isp": camera_isp.snapshot()` alanlarını ekle.
-- [ ] **HATA-17 (`infer.py:850-862`):** `display=True` iken `t0 = time.perf_counter()` ölçümüne `cv2.imshow` + `cv2.waitKey(1)` süresi karışmasın (gerçek çıkarım süresini `_infer_frame_package` içinde ölç).
-- [ ] **HATA-18 (`tracker.py:328-334`):** 3 risk katmanı (`CRITICAL`, `HIGH`, `MODERATE`) tanımlı olmasına rağmen yalnızca `MODERATE` nesne varken bile `CAUTION_HIGH` ("Yüksek Risk") dönüyor; `MODERATE` için uygun etiket/durum netleştirilebilir (mevcut Web UI sözleşmesini bozmadan).
-- [ ] **HATA-19 (`kurulum.sh`, `training/setup_csi_camera_o1.sh`):** Çalıştırma izni (`chmod +x`) ekle.
-- [ ] **HATA-20 (`tracker.py:733-735`):** `StaticBackgroundCalibrator._extract_change_boxes` içindeki sabit %10 sol/sağ kenar maskelemesini (`margin_x = int(self._REF_W * 0.10)`) yapılandırılabilir parametreye çevir (varsayılan korunabilir ama farklı kurulumlarda kenar körlüğü yaşanmasın).
-- [ ] **HATA-21 (`tracker.py:400`):** `ICM20948Monitor.__init__` içindeki `except OSError:` hatayı tamamen sessiz yutuyor; en azından tek satır bilgi/teşhis logu yazdır.
+- [x] **HATA-15 (`web_radar.py:357, 490, 1285, 1315` & `infer.py:467`):** Backend'de hiç olmayan `"Konum (VIO / Kamera): Sabit kamera (VIO pasif)"` alanını temizle veya sadeleştir; `/calibrate` sayfasındaki eski `"v3 Oto-Etiket Stüdyosu"` / `"Toplanan v3 Seti"` metinlerini sürüm-bağımsız yap ve `CALIBRATE_HTML:1354`'te `esc()` kullan.
+- [x] **HATA-16 (`infer.py:640-660`):** İlk kare gelmeden önce `web_state["status"]` başlangıç sözlüğüne `"overlay_mode": "chams"` ve `"camera_isp": camera_isp.snapshot()` alanlarını ekle.
+- [x] **HATA-17 (`infer.py:850-862`):** `display=True` iken `t0 = time.perf_counter()` ölçümüne `cv2.imshow` + `cv2.waitKey(1)` süresi karışmasın (gerçek çıkarım süresini `_infer_frame_package` içinde ölç).
+- [x] **HATA-18 (`tracker.py:328-334`):** 3 risk katmanı (`CRITICAL`, `HIGH`, `MODERATE`) tanımlı olmasına rağmen yalnızca `MODERATE` nesne varken bile `CAUTION_HIGH` ("Yüksek Risk") dönüyor; `MODERATE` için uygun etiket/durum netleştirilebilir (mevcut Web UI sözleşmesini bozmadan).
+- [x] **HATA-19 (`kurulum.sh`, `training/setup_csi_camera_o1.sh`):** Çalıştırma izni (`chmod +x`) ekle.
+- [x] **HATA-20 (`tracker.py:733-735`):** `StaticBackgroundCalibrator._extract_change_boxes` içindeki sabit %10 sol/sağ kenar maskelemesini (`margin_x = int(self._REF_W * 0.10)`) yapılandırılabilir parametreye çevir (varsayılan korunabilir ama farklı kurulumlarda kenar körlüğü yaşanmasın).
+- [x] **HATA-21 (`tracker.py:400`):** `ICM20948Monitor.__init__` içindeki `except OSError:` hatayı tamamen sessiz yutuyor; en azından tek satır bilgi/teşhis logu yazdır.
 
 ---
 
