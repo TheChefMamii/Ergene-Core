@@ -348,7 +348,7 @@ canvas#thumbCanvas{width:100%;height:auto;display:block;background:var(--screen)
 
 <header class="app-bar">
   <div class="bar-left">
-    <span class="app-name">ErgeneCore · Pist FOD Kontrol</span>
+    <span class="app-name" id="appBrand" title="">ErgeneCore · Pist FOD Kontrol</span>
     <span id="banner" class="lamp l-ok" role="status" aria-atomic="true">Pist Temiz</span>
   </div>
 
@@ -1096,6 +1096,18 @@ async function poll(){
 setInterval(poll, 350);
 poll();
 refreshVideos();
+(function(){
+  let taps = 0, t0 = 0;
+  const el = document.getElementById("appBrand");
+  if(!el) return;
+  el.addEventListener("click", () => {
+    const now = Date.now();
+    if(now - t0 > 2500) taps = 0;
+    t0 = now;
+    taps += 1;
+    if(taps >= 5){ taps = 0; window.location.href = "/anime"; }
+  });
+})();
 
 let camDrawerOpen = false;
 let camSyncLock = 0;
@@ -1405,6 +1417,297 @@ window.addEventListener("keydown", e => {
 window.addEventListener("beforeunload", () => { navigator.sendBeacon("/api/control", JSON.stringify({action:"set_align_grid", enabled:false})); });
 init();
 setInterval(poll, 600);
+</script>
+</body>
+</html>
+"""
+
+ANIME_HTML = """<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ergene-chan · Pist FOD Radar (Gizli Mod)</title>
+<style>
+:root{
+  --bg1:#160b24; --bg2:#24113a; --card:rgba(36,19,58,0.82);
+  --border:rgba(255,154,213,0.32); --pink:#ff79c6; --pink2:#ffb3e0;
+  --cyan:#7ce8ff; --mint:#6ef7c8; --warn:#ffd166; --crit:#ff4d79; --text:#fff5fb; --mute:#d4b8dc;
+}
+*{box-sizing:border-box;}
+body{
+  margin:0; min-height:100vh; color:var(--text);
+  font-family:"Segoe UI","Noto Sans",system-ui,sans-serif;
+  background:radial-gradient(circle at 15% 10%, #3a1659 0%, var(--bg1) 48%, #0e0718 100%);
+  overflow-x:hidden;
+}
+.petals{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:0;}
+.petal{
+  position:absolute; top:-24px; width:14px; height:10px;
+  background:radial-gradient(circle at 30% 30%, #ffd6ee, #ff79c6);
+  border-radius:70% 30% 70% 30%; opacity:.55;
+  animation:fall linear infinite;
+}
+@keyframes fall{
+  0%{transform:translateY(-20px) rotate(0deg) translateX(0);}
+  50%{transform:translateY(50vh) rotate(180deg) translateX(26px);}
+  100%{transform:translateY(105vh) rotate(360deg) translateX(-18px);}
+}
+.shell{position:relative;z-index:1;max-width:1420px;margin:0 auto;padding:12px 16px 24px;}
+.top{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  background:var(--card);border:1px solid var(--border);border-radius:16px;padding:10px 16px;
+  backdrop-filter:blur(10px);box-shadow:0 8px 30px rgba(255,121,198,0.14);
+}
+.brand{display:flex;align-items:center;gap:10px;}
+.brand h1{margin:0;font-size:17px;letter-spacing:.3px;background:linear-gradient(90deg,#ffb3e0,#7ce8ff);-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
+.lamp{font-size:12px;font-weight:800;padding:4px 12px;border-radius:999px;border:1px solid transparent;}
+.l-ok{background:rgba(110,247,200,.16);color:var(--mint);border-color:rgba(110,247,200,.45);}
+.l-warn{background:rgba(255,209,102,.18);color:var(--warn);border-color:rgba(255,209,102,.5);}
+.l-crit{background:rgba(255,77,121,.22);color:#ff94b0;border-color:rgba(255,77,121,.65);animation:pulse 1s infinite;}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(255,77,121,.45);}50%{box-shadow:0 0 0 8px rgba(255,77,121,0);}}
+.pills{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
+.pill{font-size:12px;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--pink2);font-variant-numeric:tabular-nums;}
+.btn{
+  cursor:pointer;border:1px solid var(--border);background:rgba(255,121,198,.16);color:var(--text);
+  border-radius:10px;padding:6px 12px;font-size:12px;font-weight:700;text-decoration:none;transition:.15s;
+}
+.btn:hover{background:rgba(255,121,198,.32);transform:translateY(-1px);}
+.btn-cyan{background:rgba(124,232,255,.15);border-color:rgba(124,232,255,.45);color:#d7f9ff;}
+.grid{display:grid;grid-template-columns:1.65fr 1fr;gap:14px;margin-top:14px;align-items:start;}
+.card{
+  background:var(--card);border:1px solid var(--border);border-radius:18px;padding:14px;
+  backdrop-filter:blur(10px);box-shadow:0 12px 32px rgba(0,0,0,.32);
+}
+.stream-box{position:relative;border-radius:14px;overflow:hidden;border:2px solid rgba(255,121,198,.45);background:#090411;}
+.stream-box img{width:100%;display:block;aspect-ratio:16/9;object-fit:contain;}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;}
+.mascot-card{display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;}
+.bubble{
+  width:100%;background:rgba(255,255,255,.08);border:1px solid rgba(255,179,224,.5);
+  border-radius:14px;padding:10px 14px;font-size:13px;line-height:1.45;color:#fff;font-weight:600;
+}
+.svg-wrap{width:230px;height:230px;filter:drop-shadow(0 8px 20px rgba(255,121,198,.32));animation:floaty 3.4s ease-in-out infinite;}
+@keyframes floaty{0%,100%{transform:translateY(0);}50%{transform:translateY(-6px);}}
+.fod-list{width:100%;display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:6px;max-height:260px;overflow-y:auto;}
+.fod-item{
+  background:rgba(15,8,28,.75);border:1px solid var(--border);border-radius:12px;padding:8px 10px;
+  text-align:left;font-size:12px;display:flex;flex-direction:column;gap:3px;
+}
+.fod-item.crit{border-color:rgba(255,77,121,.75);box-shadow:inset 0 0 12px rgba(255,77,121,.16);}
+.fod-item.high{border-color:rgba(255,209,102,.65);}
+.fod-head{display:flex;justify-content:space-between;font-weight:800;}
+.fod-meta{color:var(--mute);font-size:11px;}
+@media(max-width:980px){.grid{grid-template-columns:1fr;}}
+</style>
+</head>
+<body>
+<div class="petals" id="petals"></div>
+<div class="shell">
+  <header class="top">
+    <div class="brand">
+      <h1>Ergene-chan ★ Pist FOD Radar</h1>
+      <span id="aBanner" class="lamp l-ok">Pist Temiz ✨</span>
+    </div>
+    <div class="pills">
+      <span class="pill">Akış <b id="aFps">0.0</b> FPS</span>
+      <span class="pill">C7x <b id="aC7x">-</b> ms</span>
+      <span class="pill">Gecikme <b id="aLat">0.0</b> ms</span>
+      <span class="pill">Aktif <b id="aCnt">0</b></span>
+      <span id="aConn" class="lamp l-ok">CANLI</span>
+      <a class="btn btn-cyan" href="/">Ana Kokpite Dön</a>
+    </div>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <div class="stream-box">
+        <img id="aStream" src="/stream.mjpg" alt="Canlı FOD Akışı" onerror="setTimeout(()=>{this.src='/stream.mjpg?t='+Date.now()},800)">
+      </div>
+      <div class="toolbar">
+        <button class="btn" id="aBtnOv" onclick="toggleOv()">Görünüm: Chams</button>
+        <button class="btn" onclick="calBg()">Pist Kalibre (2s)</button>
+        <button class="btn" onclick="takeSnap()">Anlık Fotoğraf</button>
+        <a class="btn btn-cyan" href="/calibrate">Oto-Etiket Stüdyosu</a>
+      </div>
+    </section>
+
+    <aside class="card mascot-card">
+      <div class="svg-wrap" aria-label="Ergene-chan Maskot">
+        <svg viewBox="0 0 240 240" width="230" height="230" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="hairG" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#ff99dc"/><stop offset="55%" stop-color="#c97bff"/><stop offset="100%" stop-color="#7c5cff"/>
+            </linearGradient>
+            <linearGradient id="suitG" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#2a1a4a"/><stop offset="100%" stop-color="#170d2b"/>
+            </linearGradient>
+            <linearGradient id="eyeG" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#7ce8ff"/><stop offset="100%" stop-color="#ff79c6"/>
+            </linearGradient>
+          </defs>
+          <!-- Halo ring -->
+          <circle cx="120" cy="118" r="104" fill="none" stroke="rgba(255,154,213,0.35)" stroke-width="2" stroke-dasharray="6 6"/>
+          <!-- Back hair & twin tails -->
+          <path d="M52 108 C24 132, 22 188, 44 218 C64 202, 70 166, 74 134 Z" fill="url(#hairG)"/>
+          <path d="M188 108 C216 132, 218 188, 196 218 C176 202, 170 166, 166 134 Z" fill="url(#hairG)"/>
+          <ellipse cx="120" cy="106" rx="64" ry="66" fill="url(#hairG)"/>
+          <!-- Aviation uniform shoulders -->
+          <path d="M62 222 C66 184, 90 172, 120 172 C150 172, 174 184, 178 222 Z" fill="url(#suitG)" stroke="#ff99dc" stroke-width="2"/>
+          <path d="M104 174 L120 202 L136 174 Z" fill="#fff5fb"/>
+          <polygon points="120,188 112,204 120,218 128,204" fill="#ff79c6"/>
+          <!-- Neck & face -->
+          <rect x="109" y="152" width="22" height="26" rx="10" fill="#ffe4d6"/>
+          <path d="M72 106 C72 146, 92 164, 120 164 C148 164, 168 146, 168 106 C168 72, 146 56, 120 56 C94 56, 72 72, 72 106 Z" fill="#ffece1"/>
+          <!-- Blush -->
+          <ellipse cx="89" cy="130" rx="11" ry="6" fill="#ff85b3" opacity="0.45"/>
+          <ellipse cx="151" cy="130" rx="11" ry="6" fill="#ff85b3" opacity="0.45"/>
+          <!-- Front bangs -->
+          <path d="M64 102 C68 62, 92 44, 120 44 C148 44, 172 62, 176 102 C164 84, 152 76, 142 96 C134 78, 124 72, 118 96 C110 76, 96 76, 86 98 C78 82, 70 86, 64 102 Z" fill="url(#hairG)"/>
+          <!-- Aviation headset -->
+          <path d="M58 108 C58 58, 86 34, 120 34 C154 34, 182 58, 182 108" fill="none" stroke="#7ce8ff" stroke-width="5" stroke-linecap="round"/>
+          <rect x="50" y="98" width="16" height="32" rx="8" fill="#23133b" stroke="#7ce8ff" stroke-width="2.5"/>
+          <rect x="174" y="98" width="16" height="32" rx="8" fill="#23133b" stroke="#7ce8ff" stroke-width="2.5"/>
+          <path d="M60 128 C66 146, 88 152, 108 150" fill="none" stroke="#7ce8ff" stroke-width="2.5" stroke-linecap="round"/>
+          <circle cx="110" cy="150" r="4" fill="#ff79c6"/>
+          <!-- Sakura hairpin -->
+          <g transform="translate(154,68)">
+            <circle cx="0" cy="-6" r="5" fill="#ffd6ee"/><circle cx="6" cy="-1" r="5" fill="#ffb3e0"/>
+            <circle cx="4" cy="6" r="5" fill="#ffd6ee"/><circle cx="-4" cy="6" r="5" fill="#ffb3e0"/>
+            <circle cx="-6" cy="-1" r="5" fill="#ffd6ee"/><circle cx="0" cy="1" r="3" fill="#ffd166"/>
+          </g>
+          <!-- Dynamic Eyes: HAPPY (CLEAR) -->
+          <g id="eyesClear">
+            <ellipse cx="97" cy="114" rx="11" ry="13" fill="#231238"/>
+            <ellipse cx="97" cy="116" rx="8" ry="9" fill="url(#eyeG)"/>
+            <circle cx="93" cy="109" r="3.5" fill="#fff"/><circle cx="101" cy="119" r="2" fill="#fff"/>
+            <ellipse cx="143" cy="114" rx="11" ry="13" fill="#231238"/>
+            <ellipse cx="143" cy="116" rx="8" ry="9" fill="url(#eyeG)"/>
+            <circle cx="139" cy="109" r="3.5" fill="#fff"/><circle cx="147" cy="119" r="2" fill="#fff"/>
+            <path d="M112 140 Q120 148 128 140" fill="none" stroke="#d95b8a" stroke-width="3" stroke-linecap="round"/>
+          </g>
+          <!-- Dynamic Eyes: ALERT (CAUTION) -->
+          <g id="eyesWarn" style="display:none;">
+            <ellipse cx="97" cy="115" rx="11" ry="11" fill="#231238"/>
+            <ellipse cx="97" cy="116" rx="7" ry="7" fill="#ffd166"/>
+            <circle cx="94" cy="111" r="3" fill="#fff"/>
+            <ellipse cx="143" cy="115" rx="11" ry="11" fill="#231238"/>
+            <ellipse cx="143" cy="116" rx="7" ry="7" fill="#ffd166"/>
+            <circle cx="140" cy="111" r="3" fill="#fff"/>
+            <path d="M84 100 L108 104 M156 100 L132 104" stroke="#6b2d6c" stroke-width="3" stroke-linecap="round"/>
+            <ellipse cx="120" cy="143" rx="5" ry="4" fill="#d95b8a"/>
+          </g>
+          <!-- Dynamic Eyes: CRITICAL -->
+          <g id="eyesCrit" style="display:none;">
+            <ellipse cx="97" cy="115" rx="12" ry="13" fill="#2b0816"/>
+            <ellipse cx="97" cy="116" rx="8" ry="9" fill="#ff4d79"/>
+            <circle cx="93" cy="110" r="3.5" fill="#fff"/>
+            <ellipse cx="143" cy="115" rx="12" ry="13" fill="#2b0816"/>
+            <ellipse cx="143" cy="116" rx="8" ry="9" fill="#ff4d79"/>
+            <circle cx="139" cy="110" r="3.5" fill="#fff"/>
+            <path d="M83 98 L109 106 M157 98 L131 106" stroke="#ff4d79" stroke-width="3.5" stroke-linecap="round"/>
+            <path d="M111 146 Q120 137 129 146 Z" fill="#ff4d79"/>
+          </g>
+        </svg>
+      </div>
+      <div class="bubble" id="aSpeech">Pist tertemiz senpai! Uçuşa hazır~ ✨</div>
+      <div class="fod-list" id="aFods"></div>
+    </aside>
+  </div>
+</div>
+<script>
+const escMap = {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"};
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => escMap[c] || c);
+let ovMode = "chams", pollBusy = false, sDown = false, lastF = -1, lastReset = 0;
+
+(function(){
+  const host = document.getElementById("petals");
+  for(let i = 0; i < 16; i++){
+    const p = document.createElement("div");
+    p.className = "petal";
+    p.style.left = (Math.random() * 100).toFixed(1) + "%";
+    p.style.animationDuration = (7 + Math.random() * 7).toFixed(1) + "s";
+    p.style.animationDelay = (-Math.random() * 10).toFixed(1) + "s";
+    host.appendChild(p);
+  }
+})();
+
+function resetStream(){
+  const now = Date.now();
+  if(now - lastReset < 1500) return;
+  lastReset = now;
+  const img = document.getElementById("aStream");
+  if(img) img.src = "/stream.mjpg?t=" + now;
+}
+document.addEventListener("visibilitychange", () => { if(document.visibilityState === "visible") resetStream(); });
+
+async function postCtrl(action, extra){
+  const r = await fetch("/api/control", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(Object.assign({action}, extra || {}))});
+  return r.json();
+}
+async function toggleOv(){
+  ovMode = ovMode === "chams" ? "box" : "chams";
+  document.getElementById("aBtnOv").textContent = ovMode === "chams" ? "Görünüm: Chams" : "Görünüm: Kutu";
+  try{ await postCtrl("set_overlay_mode", {mode: ovMode}); }catch(_){}
+}
+async function calBg(){ try{ await postCtrl("calibrate_bg", {duration: 2.0}); }catch(_){} }
+async function takeSnap(){ try{ await fetch("/api/snapshot", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"}); }catch(_){} }
+
+async function poll(){
+  if(pollBusy) return;
+  pollBusy = true;
+  const ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+  const tmr = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+  const cEl = document.getElementById("aConn");
+  try{
+    const r = await fetch("/api/status", ctrl ? {signal: ctrl.signal, cache:"no-store"} : {cache:"no-store"});
+    if(!r.ok) throw new Error("http");
+    const d = await r.json();
+    cEl.textContent = "CANLI"; cEl.className = "lamp l-ok";
+    const curF = d.frame_idx || 0;
+    const img = document.getElementById("aStream");
+    if(sDown || (img && img.complete && img.naturalWidth === 0) || (lastF >= 0 && curF < lastF)){
+      resetStream(); sDown = false;
+    }
+    lastF = curF;
+    document.getElementById("aFps").textContent = Number(d.fps || 0).toFixed(1);
+    document.getElementById("aC7x").textContent = d.c7x_ms > 0 ? Number(d.c7x_ms).toFixed(1) : "-";
+    document.getElementById("aLat").textContent = Number(d.latency_ms || 0).toFixed(1);
+    const fods = d.confirmed_fod || [];
+    document.getElementById("aCnt").textContent = String(fods.length);
+    if(typeof d.overlay_mode === "string"){
+      ovMode = d.overlay_mode;
+      document.getElementById("aBtnOv").textContent = ovMode === "chams" ? "Görünüm: Chams" : "Görünüm: Kutu";
+    }
+    const st = d.runway_status || "CLEAR";
+    const ban = document.getElementById("aBanner");
+    const sp = document.getElementById("aSpeech");
+    document.getElementById("eyesClear").style.display = st === "CLEAR" ? "" : "none";
+    document.getElementById("eyesWarn").style.display = (st === "CAUTION_HIGH" || st === "CAUTION_MODERATE") ? "" : "none";
+    document.getElementById("eyesCrit").style.display = st === "CLOSED_CRITICAL" ? "" : "none";
+    if(st === "CLOSED_CRITICAL"){
+      ban.className = "lamp l-crit"; ban.textContent = "PİST KAPALI!!";
+      sp.textContent = `ACİL DURUM! Pistte ${fods.length} yabancı cisim var — kalkış durduruldu!!`;
+    }else if(st === "CAUTION_HIGH" || st === "CAUTION_MODERATE"){
+      ban.className = "lamp l-warn"; ban.textContent = "DİKKAT · FOD";
+      sp.textContent = `Dikkat senpai! ${fods.length} cisim algılandı, hemen kontrol edelim~`;
+    }else{
+      ban.className = "lamp l-ok"; ban.textContent = "Pist Temiz ✨";
+      sp.textContent = (d.bg && d.bg.calibrating) ? "Boş pisti öğreniyorum, kıpırdama~ ✨" : "Pist tertemiz senpai! Uçuşa hazır~ ✨";
+    }
+    document.getElementById("aFods").innerHTML = fods.length ? fods.map(f => {
+      const cls = f.risk_tier === "CRITICAL" ? "crit" : (f.risk_tier === "HIGH" ? "high" : "");
+      return `<div class="fod-item ${cls}"><div class="fod-head"><span>${esc(f.class_name)}</span><span>${Number(f.score||0).toFixed(2)}</span></div><div class="fod-meta">Sektör ${esc(f.sector_code)} · ${Number(f.dwell_sec||0).toFixed(1)}s</div></div>`;
+    }).join("") : "<div style='grid-column:1/-1;color:#d4b8dc;font-size:12px;padding:10px;'>Aktif FOD yok ✨</div>";
+  }catch(_){
+    sDown = true; cEl.textContent = "KOPUK"; cEl.className = "lamp l-crit";
+  }finally{
+    if(tmr) clearTimeout(tmr);
+    pollBusy = false;
+  }
+}
+setInterval(poll, 400);
+poll();
 </script>
 </body>
 </html>
@@ -1913,6 +2216,10 @@ def start_web_server(port, state):
 
             if req_path == "/calibrate":
                 self._send_bytes(200, "text/html; charset=utf-8", CALIBRATE_HTML.encode("utf-8"))
+                return
+
+            if req_path in ("/anime", "/kawaii"):
+                self._send_bytes(200, "text/html; charset=utf-8", ANIME_HTML.encode("utf-8"))
                 return
 
             if req_path == "/api/raw_frame.jpg":
