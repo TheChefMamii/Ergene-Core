@@ -1,0 +1,220 @@
+# Ergene-Core — Hata Listesi ve Düzeltme Görevleri (`HEAD: 2b1bbb5`, YOLOX-s-lite v7)
+
+> **Hedef:** Diğer geliştirici/AI ajanının bu dalı (`hatalar`) çekip aşağıdaki **tüm teknik hataları, çalışma zamanı risklerini, performans kusurlarını ve betik uyumsuzluklarını** sırayla düzeltmesi ve birim testleriyle doğrulaması için hazırlanmıştır.
+>
+> **KESİN KURAL (DOKUNULMAYACAKLAR):**
+> - `takimlar/ergene-core/README.md` dosyasına **DOKUNMA** (finalde ekip tarafından elle güncellenecek).
+> - Git commit geçmişine / yazar adlarına (`rebase` / `filter-repo` / `amend`) **DOKUNMA** (finalde ekip tarafından elle düzenlenecek).
+> - `takimlar/ergene-core/test-seti/` ve `takimlar/ergene-core/model/` ikili ağırlıklarına (`model.onnx`, `artifacts/*`) **DOKUNMA**.
+> - `olcum/kontrol.py --takim ergene-core` **0 hata / 0 uyarı** geçmeye devam etmelidir.
+
+---
+
+## P1 — Yüksek Öncelikli Kod, Çalışma Zamanı ve Tekrarlanabilirlik Hataları
+
+### [ ] HATA-01: USB Kamera ve Video Dosyalarında Çift-Gamma (`x^0.52`) + Aşırı Canlılık Bozulması
+- **Dosyalar:**
+  - `takimlar/ergene-core/src/camera.py` (satır `22–45`, `111–134`, `262–271`, `299–365`)
+  - `takimlar/ergene-core/src/infer.py` (satır `428–433`, `813–814`)
+- **Kök Neden:**
+  - `CAMERA_ISP_DEFAULTS` lineer 10-bit RAW `OV5647` CSI sensörü için ayarlı: `"gamma": 0.52`, `"vibrance": 1.55`.
+  - `infer.py:813-814`: `if not is_csi_cam: frame = camera_isp.apply_to_frame(frame, is_raw_csi=False)` çağrısı, zaten sRGB gamma uygulanmış olan Logitech C310 USB kamera, RTSP ve `.mp4` video karelerine **ikinci kez** `cv2.LUT(out, gamma_lut)` (`x^0.52`) ve `vibrance=1.55` CCM matrisi uygular (`camera.py:346-358`).
+  - Sonuç: USB kamera veya video dosyasıyla açıldığında tüm görüntüler aşırı parlak/yıkanmış olur ve modelin doğruluğu bozulur.
+- **Beklenen Düzeltme:**
+  - `CameraISPController` için `is_raw_csi` (veya `source_type="csi"|"uvc"`) farkındalığı ekle:
+    - Non-CSI (`is_raw_csi=False`) kaynaklarda varsayılanlar `gamma=1.0`, `vibrance=1.0` olmalı (`CAMERA_ISP_UVC_DEFAULTS` veya `defaults` parametresi).
+    - `reset()` ve `siyah_pist` preset'i non-CSI kaynakta çift gamma uygulamamalı (veya `apply_to_frame(is_raw_csi=False)` içinde `gamma` yalnızca kullanıcı `1.0` dışına çektiyse uygulanmalı).
+  - Mevcut `OV5647` CSI (`is_raw_csi=True`) davranışı (`gamma=0.52`, `vibrance=1.55`) aynen korunmalı.
+  - `tests/test_core_logic.py` içine non-CSI varsayılan karede renk/parlaklık bozulmadığını doğrulayan test ekle.
+
+---
+
+### [ ] HATA-02: `StaticBackgroundCalibrator` Lock Dışı Çağrı → Canlı Yayında `TypeError` Çökme Riski
+- **Dosyalar:**
+  - `takimlar/ergene-core/src/infer.py` (satır `844`, `879`, `990–994`)
+  - `takimlar/ergene-core/src/tracker.py` (satır `564–638`)
+- **Kök Neden:**
+  - Web HTTP iş parçacığı `clear_calibration()` çağırdığında `self._start_ts = None` yapar (`tracker.py:600`).
+  - Ana çıkarım döngüsü `bg_calibrator._lock` almadan `bg_calibrator.is_calibrating(now_mono)` (`infer.py:879, 992`) ve `bg_calibrator.remaining_sec(now_mono)` (`infer.py:991`) çağırır.
+  - Kalibrasyon sürerken kullanıcı Web arayüzünden "Maskeyi sil" butonuna basarsa `remaining_sec()` içindeki `float(now) - self._start_ts` satırı **`TypeError: unsupported operand type(s) for -: 'float' and 'NoneType'`** fırlatarak canlı yayını çökertir.
+- **Beklenen Düzeltme:**
+  - `infer.py` ana döngüsünde `bg_snap = bg_calibrator.status_snapshot(now_mono)` (zaten `self._lock` ile korumalı) kullan; `bg_snap["calibrating"]`, `bg_snap["remaining_sec"]`, `bg_snap["has_reference"]`, `bg_snap["mask_count"]`, `bg_snap["enabled"]` alanlarını oku.
+  - Ayrıca `tracker.py` içinde `remaining_sec()` içinde `start_ts = self._start_ts` yerel kopyası alıp `None` kontrolü yap, `has_pixel_reference` / `mask_count` özelliklerini de güvenli hale getir.
+  - `tests/test_core_logic.py`'ye eşzamanlı `clear_calibration()` + `status_snapshot()` stres testi ekle.
+
+---
+
+### [ ] HATA-03: `bg_ref.npz` 2D/3D Şekil Çökmesi ve ISP Geometri Değişiminde Bayat `BG-REF`
+- **Dosyalar:**
+  - `takimlar/ergene-core/src/tracker.py` (satır `539–562`, `707–726`)
+  - `takimlar/ergene-core/src/infer.py` (satır `572–592`)
+- **Kök Neden:**
+  1. `StaticBackgroundCalibrator._load_persisted()` (`tracker.py:545`) yalnızca `if rg.shape[:2] != (self._REF_H, self._REF_W): return False` kontrol ediyor; **`rg.ndim != 3 or rg.shape[2] != 3`** kontrolü yok! Diskte önceki sürümden kalma 2D gri `(180, 320)` `bg_ref.npz` varsa `_compute_diff_map` satır `714`'te `g - self._ref_max` (`(180,320,3) - (180,320)`) **`ValueError`** ile çöker. Aynı şekilde `_ref_min`, `_ref_max`, `_ref_noise` şekillerinin de `rg.shape` ile eşleştiği doğrulanmalı.
+  2. Web Kamera ISP Stüdyosu'ndan `flip_h`, `flip_v`, `rotate_deg`, `digital_zoom` veya `roi_x1/y1/x2/y2` değiştirildiğinde `bg_calibrator` otomatik sıfırlanmıyor; eski açıyla kaydedilmiş `BG-REF` yeni kareyle karşılaştırılıp tüm sahneyi sahte değişim (`change_boxes`, `UnknownFOD`, bozuk Chams) olarak üretiyor.
+- **Beklenen Düzeltme:**
+  - `tracker.py:_load_persisted()` içinde `rg.shape != (self._REF_H, self._REF_W, 3)` ve `_ref_min/_ref_max/_ref_noise` şekil eşitliğini denetle; uyumsuz eski dosya varsa `False` dön.
+  - `infer.py:_handle_web_control()` içinde `set_camera_isp` / `reset_camera_isp` bir geometri alanını (`flip_h`, `flip_v`, `rotate_deg`, `digital_zoom`, `roi_x1`, `roi_y1`, `roi_x2`, `roi_y2`) gerçekten değiştirdiyse `bg_calibrator.clear_calibration()` çağır ve JSON yanıtına `"bg_cleared": True` ekle.
+  - `tests/test_core_logic.py`'ye bozuk/2D `bg_ref.npz` dosyasının çökmeden reddedildiğini doğrulayan test ekle.
+
+---
+
+### [ ] HATA-04: `engine.py` `ann_id = 0` (`pycocotools` İlk Görüntü False-Positive Bugı)
+- **Dosya:** `takimlar/ergene-core/src/engine.py` (satır `1033–1084`)
+- **Kök Neden:**
+  - `run_benchmark()` içinde COCO GT anotasyon kimlikleri `ann_id = 0` ile başlıyor (`L1033`). (`training/split_foda.py:63` doğru şekilde `ann_id = 1` kullanıyor ama `engine.py` unutulmuş.)
+  - Resmi `pycocotools` (`COCOeval`) içinde `dtm` dizisi `0` ile başlatılır ve `0` "eşleşmedi" anlamı taşır (`tps = np.logical_and(dtm, ~dtIg)`).
+  - Bu nedenle `HAS_PYCOCO == True` olan ortamda ilk görüntü olan `test_000000.txt` (`Tape`, toplam sadece 8 örneği var) doğru tespit edilse bile **False Positive** sayılır ve `mAP@0.5` ~`0.006` puan düşer!
+- **Beklenen Düzeltme:**
+  - `ann_id = 1` ve `img_id = len(coco_gt["images"]) + 1` yap.
+  - `tests/test_core_logic.py` (veya `self_test.py`) içine `evaluate_coco_map_numpy` ile (varsa `pycocotools`) `evaluate_coco_map` eşitlik testi ekle (`ann_id >= 1` doğrulamasıyla).
+
+---
+
+### [ ] HATA-05: Kamera Yeniden Bağlanınca ISP Kopması, `--camera auto` 1080p Yoksayması ve Ölü Kod
+- **Dosyalar:**
+  - `takimlar/ergene-core/src/camera.py` (satır `684–720`, `790–860`)
+  - `takimlar/ergene-core/src/infer.py` (satır `672–678`)
+- **Kök Neden:**
+  1. `LatestCameraReader.__init__` (`camera.py:801`) `isp=None` parametresi almıyor ve yeniden bağlanma sırasında `open_video_source(...)` çağrısına `isp` geçirmiyor (`L839`). CSI kamerası yeniden bağlanırsa Web ISP kontrolleri kameradan kopar.
+  2. `open_video_source("auto", cam_width=1920, cam_height=1080)` OV5647 CSI'a düştüğünde `L706` ve `L793` sabit **`width=1296, height=972`** kullanıyor; `csi_w, csi_h = (1920, 1080) if int(cam_width) >= 1600 else (1296, 972)` mantığını uygulamıyor.
+  3. `camera.py:712-720` tamamen erişilemez ölü kopya kod bloğu (`L684-692` zaten aynı koşulu yakalayıp dönüyor).
+- **Beklenen Düzeltme:**
+  - `LatestCameraReader(..., isp=None)` ekle, `_loop()` içindeki `open_video_source` çağrısına `isp=self._isp` geçir ve `infer.py:672` çağrısında `isp=camera_isp` gönder.
+  - `camera.py:706` ve `L793`'te `cam_width >= 1600` ise `(1920, 1080)`, değilse `(1296, 972)` kullan.
+  - `camera.py:712-720` ölü kod bloğunu sil.
+
+---
+
+### [ ] HATA-06: Web "Oto AWB" Düğmesinin Post-ISP Kareyi Okuyarak Salınım Yapması
+- **Dosyalar:**
+  - `takimlar/ergene-core/src/infer.py` (satır `584–589`, `905`)
+  - `takimlar/ergene-core/src/camera.py` (satır `272–285`)
+- **Kök Neden:**
+  - `infer.py:905`'te `runtime_cfg["latest_raw_frame"] = frame.copy()` kaydı `camera_isp.apply_to_frame()` uygulandıktan **sonra** yapılıyor.
+  - `auto_awb_from_frame(frame_bgr)` ise mevcut `awb_r/g/b` değerlerini çarpmak yerine doğrudan `avg / mb` ile **üzerine yazıyor**. Kullanıcı "Oto AWB" tuşuna iki kez bastığında renk dengesi salınım yapar.
+- **Beklenen Düzeltme:**
+  - `auto_awb_from_frame` içinde mevcut `awb_r`, `awb_g`, `awb_b` kazançlarını koruyarak orantılı düzeltme uygula (`new_awb_b = cur_b * (avg / mb)` vb., ardından normalize edip `_clamp` uygula) VEYA ham (pre-AWB) kare üzerinden hesapla.
+
+---
+
+### [ ] HATA-07: `training/compile_tidl.py` 16-Bit Katman Listesi Hatası (`conv_cls` Eksik!)
+- **Dosya:** `takimlar/ergene-core/training/compile_tidl.py` (satır `2`, `22–34`, `84–86`)
+- **Kök Neden (ONNX Grafıyla Doğrulandı):**
+  - `model/model.onnx` içinde düğüm adları:
+    - `164, 178, 191` → `bbox_head.multi_level_conv_cls.{0,1,2}` (sınıflandırma başları)
+    - `165, 179, 192` → `bbox_head.multi_level_conv_reg.{0,1,2}` (kutu regresyon başları)
+    - `166, 180, 193` → `bbox_head.multi_level_conv_obj.{0,1,2}` (nesnelik başları)
+    - `167, 181, 194` → `Concat` düğümleri
+  - `model/README.md:18` doğru olan 10 katmanı (`1, 165, 166, 164, 179, 180, 178, 192, 193, 191`) belgelediği halde, `training/compile_tidl.py:23-34` **`164, 178, 191` (`conv_cls`) yerine `167, 181, 194` (`Concat`)** yazmış! Bu betikle yeniden derleme yapıldığında tüm sınıflandırma başları 8-bit INT8'de kalır.
+  - Ayrıca docstring satır `2` hâlâ `"YOLOX-tiny-lite"` diyor.
+- **Beklenen Düzeltme:**
+  - `MIXED_PRECISION_16BIT_LAYERS` listesini `["1", "165", "166", "164", "179", "180", "178", "192", "193", "191"]` yap ve docstring'i `YOLOX-s-lite` olarak güncelle.
+
+---
+
+### [ ] HATA-08: `training/train.py` Hâlâ `YOLOX-tiny-lite` (v1) Sabit Kodlu + MMDet 3.x Config Eksikleri
+- **Dosya:** `takimlar/ergene-core/training/train.py` (satır `13–59`, `124–165`)
+- **Kök Neden:**
+  1. Satır `144` `yolox_tiny_lite.py` sabit kodlu (`YOLOX-s-lite` seçeneği yok).
+  2. `loss_cls` ağırlığı (`1.5`), `train_pipeline_stage2` (son 10 epoch'ta özel HSV ayarının kaybolmaması için) ve `param_scheduler` / `custom_hooks` (`max_epochs` ile uyumlu) tanımlı değil.
+- **Beklenen Düzeltme:**
+  - `--arch` (`yolox_s_lite` varsayılan, `yolox_tiny_lite` opsiyonel), `--loss-cls-weight` (varsayılan `1.5`) parametreleri ekle.
+  - `MMDET_CONFIG_TEMPLATE` içine `train_pipeline_stage2`, `param_scheduler` ve `custom_hooks` (`YOLOXModeSwitchHook(num_last_epochs=num_last_epochs)` + `EMAHook`) açıkça ekle.
+
+---
+
+## P2 — Orta Öncelikli Performans, Web/UI, Metrik ve Belge Hataları
+
+### [ ] HATA-09: Sıcak Kare Döngüsünde Her Karede 2× Disk `glob("*.mp4") + stat()`
+- **Dosyalar:**
+  - `takimlar/ergene-core/src/web_radar.py` (satır `1575–1606`)
+  - `takimlar/ergene-core/src/infer.py` (satır `930`, `1024`)
+- **Kök Neden:**
+  - `infer.py` her karede `video_recorder.status()` metodunu **2 kez** çağırıyor (`L930` ve `L1024`).
+  - `AsyncVideoRecorder.status()` satır `1604`'te her çağrıda `len(self.list_videos())` çağırarak `video_dir.glob("*.mp4")` + tüm dosyalar için `stat()` çalıştırıyor (20 FPS'de saniyede 40 kez disk taraması!).
+- **Beklenen Düzeltme:**
+  - `AsyncVideoRecorder` içine `self._video_count` önbelleği ekle; sadece `__init__`, `_close_writer()`, `_prune_old()` ve `list_videos()` çağrıldığında güncelle. `status()` disk I/O yapmadan `self._video_count` döndürsün.
+  - `infer.py` içinde `video_recorder.status()` kare başına en fazla 1 kez (veya hızlı `is_recording` property'siyle) çağrılsın.
+
+---
+
+### [ ] HATA-10: `AsyncJpegEncoder` Kalitesi `infer.py:666` Tarafından `88 → 76` Eziliyor
+- **Dosyalar:**
+  - `takimlar/ergene-core/src/web_radar.py` (satır `1773`: varsayılan `quality=88`)
+  - `takimlar/ergene-core/src/infer.py` (satır `666`: `AsyncJpegEncoder(web_state, quality=76)`)
+- **Kök Neden:** `d320bef` commit'i MJPEG kalitesini `88` yaptı, ancak `infer.py:666` açıkça `quality=76` geçirerek bunu ezdi.
+- **Beklenen Düzeltme:** `infer.py:666`'da `quality=88` (veya `AsyncJpegEncoder(web_state)` varsayılanı) kullan.
+
+---
+
+### [ ] HATA-11: `/videos/` ve `/snapshots/` HTTP Uç Noktalarında OOM / Timeout / TOCTOU
+- **Dosya:** `takimlar/ergene-core/src/web_radar.py` (satır `1953–1989`)
+- **Kök Neden:**
+  1. `if fpath.is_file(): data = fpath.read_bytes()` arasında dosya silinirse (TOCTOU) yakalanmayan `FileNotFoundError`/`OSError` oluşur.
+  2. `/videos/<ad>.mp4` tüm videoyu `fpath.read_bytes()` ile tek seferde RAM'e okuyor; büyük MP4 dosyalarında RAM baskısı ve `timeout = 3.0` nedeniyle aktarım kesilmesi yaşanabilir.
+- **Beklenen Düzeltme:**
+  - `/snapshots/` okumasını `try: data = fpath.read_bytes() except OSError:` ile sarıp hata durumunda `404` dön.
+  - `/videos/` uç noktasında dosyayı 64 KB'lık bloklarla (`with fpath.open("rb") as f: ...`) stream et (`Content-Length: fpath.stat().st_size`) ve `OSError` / `_sock_errors` yakala.
+
+---
+
+### [ ] HATA-12: `engine.py` `--cpu-only` Modunda Bile `c7x_dugum_sayisi: 270` Raporluyor + `TIDL_TOOLS_PATH` Tuzağı
+- **Dosya:** `takimlar/ergene-core/src/engine.py` (satır `672–677`, `1123–1149`)
+- **Kök Neden:**
+  1. `L1123`: `if artifacts_dir:` kontrolü `active_cores > 0` şartı aramadığı için `--cpu-only` ile çalışırken bile `sonuc.json` içine `"c7x_dugum_sayisi": 270, "cpu_fallback_dugum": 0` yazılıyor (yanıltıcı metrik).
+  2. `L675`: `and not os.environ.get("TIDL_TOOLS_PATH")` koşulu nedeniyle jüri ortamında `TIDL_TOOLS_PATH` tanımlıysa çift C7x yerine sessizce tek C7x açılır.
+- **Beklenen Düzeltme:**
+  - `L1123`'ü `if artifacts_dir and active_cores > 0:` yap.
+  - `L675`'teki `not os.environ.get("TIDL_TOOLS_PATH")` kısıtını kaldır (`platform.machine().lower() in ("aarch64", "arm64")` zaten x86 emülatörünü ayırır).
+
+---
+
+### [ ] HATA-13: `hybrid_fod=True` Varsayılanı Kendi Ablasyon Sonucuyla Çelişiyor
+- **Dosyalar:**
+  - `takimlar/ergene-core/src/infer.py` (satır `410`, `1147`, `1178`)
+  - `takimlar/ergene-core/src/web_radar.py` (satır `405`)
+  - Referans: `takimlar/ergene-core/docs/DENEY_RAPORU.md` (satır `75`, `119`)
+- **Kök Neden:** Kendi ablasyon deneyleri değişken ışıkta `hybrid=on` modunun 2 dakikada `20` sahte `UnknownFOD` alarmı ürettiğini (`%62.5` kararlılık), `hybrid=off` modunun ise **`0.00 FP/saat`** (`%100` kararlılık) verdiğini göstermektedir; ancak varsayılan hâlâ `True`.
+- **Beklenen Düzeltme:** Varsayılanı `hybrid_fod=False` yapıp `--hybrid-fod` ile isteğe bağlı açılabilir hale getirmek (veya mevcut `--no-hybrid-fod` bayrağını geriye dönük uyumlu tutup Web UI checkbox varsayılanını kapalı başlatmak) demo çekiminde ışık değişiminden kaynaklı sahte `UnknownFOD` riskini sıfırlar.
+
+---
+
+### [ ] HATA-14: `docs/` Belgelerindeki Sürüm Dağınıklığı ve Geçici İç Plan Dosyası
+> **Hatırlatma:** `takimlar/ergene-core/README.md` dosyasına **DOKUNMA**; sadece aşağıdaki `docs/` ve alt-klasör README'leri kapsamda.
+- **Bulgular:**
+  1. `takimlar/ergene-core/docs/KOORDINASYON_PLAN.md`: Satır 7'de *"Final tesliminden önce bu dosya `git rm` ile temizlenecek"* yazıyor — geçici çoklu-ajan iç belgesi (`Ajan A / Ajan B / win-opt / ubuntu-opt`), kaldırılmalı.
+  2. `takimlar/ergene-core/docs/DENEY_RAPORU.md`: Bölüm 1 tablosu **`v3`** (`0.6714 / 0.9727`) veriyor, hemen satır 27'deki kutu **`v2`** (`%66.61 / %96.65`) diyor, Bölüm 4 **`v7`** (`0.6618 / 0.9676`) veriyor. Tablo ve özet kutusu tutarlı hale getirilip ana sonuç **`YOLOX-s-lite v7`** olarak netleştirilmeli (v1–v5 tarihçe olarak işaretlenmeli).
+  3. `takimlar/ergene-core/docs/BENCHMARK_V2.md`, `docs/KARARLAR.md`, `docs/METRIK_VE_ZORLUK_ANALIZI.md`: Eski `v1/v2` sayılarını (`0.6229`, `111.7 FPS`, `git checkout exp/model-v2`) güncel durum gibi sunuyor; başına tarihçe notu eklenip `KARARLAR.md` `v7` ile hizalanmalı.
+  4. 4 alt-klasör README'si (`docs/README.md`, `src/README.md`, `test-seti/README.md`, `training/README.md`) hâlâ `sablon/` ile birebir aynı ("bu klasöre koyun..." talimatlarını içeriyor) — proje içeriğini özetleyecek şekilde güncellenmeli.
+
+---
+
+## P3 — Düşük Öncelikli İyileştirmeler
+
+- [ ] **HATA-15 (`web_radar.py:357, 490, 1285, 1315` & `infer.py:467`):** Backend'de hiç olmayan `"Konum (VIO / Kamera): Sabit kamera (VIO pasif)"` alanını temizle veya sadeleştir; `/calibrate` sayfasındaki eski `"v3 Oto-Etiket Stüdyosu"` / `"Toplanan v3 Seti"` metinlerini sürüm-bağımsız yap ve `CALIBRATE_HTML:1354`'te `esc()` kullan.
+- [ ] **HATA-16 (`infer.py:640-660`):** İlk kare gelmeden önce `web_state["status"]` başlangıç sözlüğüne `"overlay_mode": "chams"` ve `"camera_isp": camera_isp.snapshot()` alanlarını ekle.
+- [ ] **HATA-17 (`infer.py:850-862`):** `display=True` iken `t0 = time.perf_counter()` ölçümüne `cv2.imshow` + `cv2.waitKey(1)` süresi karışmasın (gerçek çıkarım süresini `_infer_frame_package` içinde ölç).
+- [ ] **HATA-18 (`tracker.py:328-334`):** 3 risk katmanı (`CRITICAL`, `HIGH`, `MODERATE`) tanımlı olmasına rağmen yalnızca `MODERATE` nesne varken bile `CAUTION_HIGH` ("Yüksek Risk") dönüyor; `MODERATE` için uygun etiket/durum netleştirilebilir (mevcut Web UI sözleşmesini bozmadan).
+- [ ] **HATA-19 (`kurulum.sh`, `training/setup_csi_camera_o1.sh`):** Çalıştırma izni (`chmod +x`) ekle.
+- [ ] **HATA-20 (`tracker.py:733-735`):** `StaticBackgroundCalibrator._extract_change_boxes` içindeki sabit %10 sol/sağ kenar maskelemesini (`margin_x = int(self._REF_W * 0.10)`) yapılandırılabilir parametreye çevir (varsayılan korunabilir ama farklı kurulumlarda kenar körlüğü yaşanmasın).
+- [ ] **HATA-21 (`tracker.py:400`):** `ICM20948Monitor.__init__` içindeki `except OSError:` hatayı tamamen sessiz yutuyor; en azından tek satır bilgi/teşhis logu yazdır.
+
+---
+
+## Doğrulama Komutları (Düzeltmeler Sonrası Çalıştırılacak)
+
+```bash
+python3 olcum/kontrol.py --takim ergene-core
+python3 -m py_compile takimlar/ergene-core/src/*.py takimlar/ergene-core/training/*.py takimlar/ergene-core/tests/*.py
+bash -n takimlar/ergene-core/degerlendir.sh takimlar/ergene-core/kurulum.sh takimlar/ergene-core/training/setup_csi_camera_o1.sh
+python3 -m unittest discover -s takimlar/ergene-core/tests -v
+python3 takimlar/ergene-core/src/self_test.py --with-eval
+```
+
+---
+
+## DOKUNMA — Finalde Ekip Elle Yapacak
+
+- `takimlar/ergene-core/README.md` güncellemesi (Eğitim verisi/süreci `v7` senkronu, `requirements.txt`/`kurulum.sh` komutu, YouTube demo videosu bağlantısı).
+- Git commit geçmişindeki gerçek ad-soyad yazar bilgisinin (`Ervin Nasiri` → `ervinnasiri-99`, Şartname md. 8) anonimleştirilmesi ve geçici uzak dalların temizlenmesi.
+- T3 Gemstone O1 üzerinde final `sudo python3 olcum/calistir.py --takim ergene-core` doğrulama koşumu ve 75–85 sn demo videosu çekimi.
