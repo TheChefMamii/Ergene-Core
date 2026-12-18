@@ -223,6 +223,17 @@
 
 ---
 
+## [ ] SORU-01 (Diğer AI'a Doğrulama Talebi): Ezbere Eğitim (Overfitting) & Veri Sızıntısı Kontrolü
+
+`YOLOX-s-lite v9` eğitiminin yapıldığı RTX 5060 makinesindeki eğitim logları ve veri seti üzerinden aşağıdaki 4 maddeyi kontrol edip kısa yanıt/kanıt raporu yazar mısın?
+
+1. **Sıfır Sızıntı Kanıtı (`test-seti/` ve `saha_test_v5/`):** `v9` eğitiminde kullanılan `train.json` + 35 TIDL kalibrasyon görüntüsü ile `takimlar/ergene-core/test-seti/` (300 görüntü) ve `saha_test_v5/` (27 görüntü) arasında **dosya adı / MD5 / SHA256 kesişimi kesin olarak `0`** mı?
+2. **Aşırı Öğrenme (Overfitting) Kontrolü (`v3 → v9`):** `31-sınıf mAP@0.5` `v3`'te `0.6714` iken `v9`'da `0.6504`'e (`-0.0210`) gerilemiş, buna karşılık `fod_ap_50` `0.9744`'e ve `saha_test_v5` `%91.3`'e çıkmış. Bu fark kontrollü alan uyarlaması (domain adaptation) mı, yoksa 68 fiziksel kareden türetilen `450` Copy-Paste + `144` zoom örneğinin aşırı ağırlıklandırılmasından mı kaynaklandı? `v9` eğitiminde seçilen epoch'un (`ep*_ema`) train loss / val mAP eğrisi aşırı öğrenme gösteriyor mu?
+3. **Yeni/Görülmemiş Fiziksel Nesne & Zemin Genellemesi:** Model yalnızca elimizdeki 24 fiziksel nesne + siyah pist maketine mi ezber yaptı, yoksa farklı bir zemin (ör. gri masa/beton) veya eğitimde hiç görmediği farklı bir tornavida/vida/anahtar konduğunda da yüksek güvenle yakalıyor mu?
+4. **Hızlı Onay:** `HATA-22` düzeltmesiyle birlikte bu 4 maddenin kısa doğrulama çıktısını (MD5 kesişimi = 0, seçilen epoch, fiziksel karışım oranı %) `HATALAR.md` altına veya commit mesajına ekleyip `hatalar` dalına pushlayabilir misin?
+
+---
+
 ## Doğrulama Komutları (Düzeltmeler Sonrası Çalıştırılacak)
 
 ```bash
