@@ -848,9 +848,9 @@ class StaticBackgroundCalibrator:
             margin_x = max(1, int(self._REF_W * self.edge_margin_ratio))
             fg[:, :margin_x] = 0
             fg[:, self._REF_W - margin_x :] = 0
-        # Use 2x2 open (preserves 1.5px thin screws/nails at 320x180!) + 5x5 close
+        # Use 2x2 open (preserves 1.5px thin screws/nails at 320x180!) + 3x3 close (avoids merging close FODs)
         k_open = np.ones((2, 2), np.uint8)
-        k_close = np.ones((5, 5), np.uint8)
+        k_close = np.ones((3, 3), np.uint8)
         fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, k_open)
         fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, k_close)
         contours, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)

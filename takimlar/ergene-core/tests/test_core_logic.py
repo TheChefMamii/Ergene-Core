@@ -302,6 +302,41 @@ class TestHatalarRegressions(unittest.TestCase):
         self.assertAlmostEqual(m5095_ev, m5095_np, places=3)
         self.assertAlmostEqual(ar_ev, ar_np, places=3)
 
+    def test_hata22_close_objects_preserved_and_chams_cache_ttl(self):
+        """HATA-22 regresyon testi: capraz buyuk Cekic yanindaki kucuk Kalem silinmemeli ve chams_cache 15 karede yenilenmeli."""
+        import engine as eng_mod
+        import infer as inf_mod
+
+        hammer = [100.0, 100.0, 340.0, 340.0]
+        pen = [260.0, 115.0, 330.0, 215.0]
+        boxes = np.array([hammer, pen], dtype=np.float32)
+        scores = np.array([0.88, 0.62], dtype=np.float32)
+        cids = np.array([9, 19], dtype=np.int64)
+
+        sb, _, sc = eng_mod.suppress_live_overlaps(boxes, scores, cids)
+        self.assertEqual(len(sb), 2)
+        self.assertEqual(set(map(int, sc)), {9, 19})
+
+        mb, _, mc = eng_mod.merge_foveated_detections(
+            (np.array([hammer], dtype=np.float32), np.array([0.88], dtype=np.float32), np.array([9], dtype=np.int64)),
+            (np.array([[180.0, 35.0, 250.0, 135.0]], dtype=np.float32), np.array([0.62], dtype=np.float32), np.array([19], dtype=np.int64)),
+            (80, 80, 420, 420),
+            (1280, 720),
+            conf_threshold=0.20,
+            iou_threshold=0.55,
+        )
+        self.assertEqual(len(mb), 2)
+        self.assertEqual(set(map(int, mc)), {9, 19})
+
+        frame = np.full((360, 640, 3), 25, dtype=np.uint8)
+        frame[120:180, 120:200] = (220, 220, 220)
+        trk = {"track_id": 7, "box": np.array([100.0, 100.0, 220.0, 200.0], dtype=np.float32), "score": 0.9, "dwell_sec": 1.0}
+        cache = {}
+        inf_mod.render_chams_overlay(frame.copy(), trk, "Bolt", "CRITICAL", "B2", (640, 360), chams_cache=cache, frame_idx=0)
+        k1 = list(cache.keys())
+        inf_mod.render_chams_overlay(frame.copy(), trk, "Bolt", "CRITICAL", "B2", (640, 360), chams_cache=cache, frame_idx=15)
+        self.assertGreater(len(cache), len(k1))
+
 
 if __name__ == "__main__":
     unittest.main()

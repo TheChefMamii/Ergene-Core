@@ -277,7 +277,7 @@ def _extract_chams_contours(roi_bgr, box_orig_xyxy, orig_wh, bg_diff_map=None):
 
 
 def render_chams_overlay(
-    frame, trk, cname, tier, sec_code, orig_wh, bg_diff_map=None, box_scale=1.0, chams_cache=None
+    frame, trk, cname, tier, sec_code, orig_wh, bg_diff_map=None, box_scale=1.0, chams_cache=None, frame_idx=0
 ):
     """Paints CS2-style illuminated metallic Chams silhouette via zero-float NEON LUT + crisp rim + pill label."""
     fh, fw = frame.shape[:2]
@@ -296,7 +296,7 @@ def render_chams_overlay(
     if chams_cache is not None:
         tid = int(trk.get("track_id", 0))
         if tid > 0:
-            cache_key = (tid, cname, x1 // 6, y1 // 6, x2 // 6, y2 // 6, rw, rh, bg_diff_map is not None)
+            cache_key = (tid, cname, x1 // 6, y1 // 6, x2 // 6, y2 // 6, rw, rh, bg_diff_map is not None, int(frame_idx) // 15)
             cached = chams_cache.get(cache_key)
             if cached is not None:
                 cnts, mask, mrect = cached
@@ -1043,6 +1043,7 @@ def run_camera_demo(
                             bg_diff_map=bg_diff_for_chams,
                             box_scale=vis_scale,
                             chams_cache=chams_cache,
+                            frame_idx=frame_idx,
                         )
                     else:
                         x1, y1, x2, y2 = [int(round(v * vis_scale)) for v in trk["box"]]
