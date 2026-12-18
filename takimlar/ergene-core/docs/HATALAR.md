@@ -201,6 +201,39 @@
 
 ---
 
+## Yeni Eklenen (v9 / `527ab6b` Sonrası Kalan Tek Teknik Madde)
+
+### [ ] HATA-22: Yakın İki Farklı FOD Cisminde (Örn. Çekiç + Kalem) `suppress_live_overlaps` Bastırması & `chams_cache` Bayatlaması
+- **Not:** `527ab6b` Chams'ın görsel boyama kısmını (`(rw * rh) >= 120*120` iken tek ana kontur tutma) çözdü; ancak aşağıdaki **tespit silme** ve **cache** kısımları hâlâ açıktır:
+- **Dosyalar:**
+  - `takimlar/ergene-core/src/engine.py` (satır `510–517`, `522–560`)
+  - `takimlar/ergene-core/src/tracker.py` (satır `737–741`)
+  - `takimlar/ergene-core/src/infer.py` (satır `296–310`)
+- **Kök Neden:**
+  1. `engine.py:556` (`suppress_live_overlaps`): Farklı sınıflar arasında bile `iou >= 0.48` veya `(min_ratio >= 0.82 and iou >= 0.25)` koşulu sağlanınca yüksek skorlu büyük kutu (örn. çapraz duran Çekiç) hemen yanındaki/dikdörtgen sınırına giren küçük cismi (örn. Kalem, Vida) **doğrudan siliyor**. Kalem azıcık hareket ettirilse bile Çekiç'in geniş kutusunun içinde kaldığı sürece yeniden bastırılıyor.
+  2. `engine.py:514-517` (`merge_foveated_detections`): Çift-C7x zoom birleştirmede de farklı sınıflar için `iou_ij >= 0.55 or min_ratio >= 0.85` agresif silme yapıyor.
+  3. `tracker.py:738-740` (`StaticBackgroundCalibrator._extract_change_boxes`): `5×5 MORPH_CLOSE` yakın iki cismi tek değişim bloğunda birleştirebiliyor.
+  4. `infer.py:299` (`chams_cache`): `cache_key` içinde zaman/kare periyodu (`frame_idx // 15` gibi) olmadığı için nesne yerinde döndürülürse veya yanından başka cisim ayrılırsa eski kontur kutu `6 px` oynayana kadar bayat kalabiliyor.
+- **Beklenen Düzeltme:**
+  - `engine.py:suppress_live_overlaps`: Farklı sınıflar için `cross_iou=0.62`, iç-içe bastırma `(min_ratio >= 0.92 and iou >= 0.45)` yap.
+  - `engine.py:merge_foveated_detections`: Farklı sınıflar için `iou_ij >= 0.62 or (min_ratio >= 0.92 and iou_ij >= 0.45)` yap.
+  - `tracker.py:_extract_change_boxes`: `k_close` çekirdeğini `3×3` yaparak yakın iki cismin tek blokta yapışmasını azalt.
+  - `infer.py:299`: `chams_cache` anahtarına hafif bir yenileme penceresi (ör. `frame_idx // 15`) ekle.
+  - `tests/test_core_logic.py`'ye çapraz büyük kutu + kenarına yakın küçük farklı-sınıf kutunun (Çekiç + Kalem) ikisinin de korunduğunu doğrulayan test ekle.
+
+---
+
+## [ ] SORU-01 (Diğer AI'a Doğrulama Talebi): Ezbere Eğitim (Overfitting) & Veri Sızıntısı Kontrolü
+
+`YOLOX-s-lite v9` eğitiminin yapıldığı RTX 5060 makinesindeki eğitim logları ve veri seti üzerinden aşağıdaki 4 maddeyi kontrol edip kısa yanıt/kanıt raporu yazar mısın?
+
+1. **Sıfır Sızıntı Kanıtı (`test-seti/` ve `saha_test_v5/`):** `v9` eğitiminde kullanılan `train.json` + 35 TIDL kalibrasyon görüntüsü ile `takimlar/ergene-core/test-seti/` (300 görüntü) ve `saha_test_v5/` (27 görüntü) arasında **dosya adı / MD5 / SHA256 kesişimi kesin olarak `0`** mı?
+2. **Aşırı Öğrenme (Overfitting) Kontrolü (`v3 → v9`):** `31-sınıf mAP@0.5` `v3`'te `0.6714` iken `v9`'da `0.6504`'e (`-0.0210`) gerilemiş, buna karşılık `fod_ap_50` `0.9744`'e ve `saha_test_v5` `%91.3`'e çıkmış. Bu fark kontrollü alan uyarlaması (domain adaptation) mı, yoksa 68 fiziksel kareden türetilen `450` Copy-Paste + `144` zoom örneğinin aşırı ağırlıklandırılmasından mı kaynaklandı? `v9` eğitiminde seçilen epoch'un (`ep*_ema`) train loss / val mAP eğrisi aşırı öğrenme gösteriyor mu?
+3. **Yeni/Görülmemiş Fiziksel Nesne & Zemin Genellemesi:** Model yalnızca elimizdeki 24 fiziksel nesne + siyah pist maketine mi ezber yaptı, yoksa farklı bir zemin (ör. gri masa/beton) veya eğitimde hiç görmediği farklı bir tornavida/vida/anahtar konduğunda da yüksek güvenle yakalıyor mu?
+4. **Hızlı Onay:** `HATA-22` düzeltmesiyle birlikte bu 4 maddenin kısa doğrulama çıktısını (MD5 kesişimi = 0, seçilen epoch, fiziksel karışım oranı %) `HATALAR.md` altına veya commit mesajına ekleyip `hatalar` dalına pushlayabilir misin?
+
+---
+
 ## Doğrulama Komutları (Düzeltmeler Sonrası Çalıştırılacak)
 
 ```bash
