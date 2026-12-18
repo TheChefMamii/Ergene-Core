@@ -201,6 +201,28 @@
 
 ---
 
+## Yeni Eklenen (v9 / `527ab6b` Sonrası Kalan Tek Teknik Madde)
+
+### [ ] HATA-22: Yakın İki Farklı FOD Cisminde (Örn. Çekiç + Kalem) `suppress_live_overlaps` Bastırması & `chams_cache` Bayatlaması
+- **Not:** `527ab6b` Chams'ın görsel boyama kısmını (`(rw * rh) >= 120*120` iken tek ana kontur tutma) çözdü; ancak aşağıdaki **tespit silme** ve **cache** kısımları hâlâ açıktır:
+- **Dosyalar:**
+  - `takimlar/ergene-core/src/engine.py` (satır `510–517`, `522–560`)
+  - `takimlar/ergene-core/src/tracker.py` (satır `737–741`)
+  - `takimlar/ergene-core/src/infer.py` (satır `296–310`)
+- **Kök Neden:**
+  1. `engine.py:556` (`suppress_live_overlaps`): Farklı sınıflar arasında bile `iou >= 0.48` veya `(min_ratio >= 0.82 and iou >= 0.25)` koşulu sağlanınca yüksek skorlu büyük kutu (örn. çapraz duran Çekiç) hemen yanındaki/dikdörtgen sınırına giren küçük cismi (örn. Kalem, Vida) **doğrudan siliyor**. Kalem azıcık hareket ettirilse bile Çekiç'in geniş kutusunun içinde kaldığı sürece yeniden bastırılıyor.
+  2. `engine.py:514-517` (`merge_foveated_detections`): Çift-C7x zoom birleştirmede de farklı sınıflar için `iou_ij >= 0.55 or min_ratio >= 0.85` agresif silme yapıyor.
+  3. `tracker.py:738-740` (`StaticBackgroundCalibrator._extract_change_boxes`): `5×5 MORPH_CLOSE` yakın iki cismi tek değişim bloğunda birleştirebiliyor.
+  4. `infer.py:299` (`chams_cache`): `cache_key` içinde zaman/kare periyodu (`frame_idx // 15` gibi) olmadığı için nesne yerinde döndürülürse veya yanından başka cisim ayrılırsa eski kontur kutu `6 px` oynayana kadar bayat kalabiliyor.
+- **Beklenen Düzeltme:**
+  - `engine.py:suppress_live_overlaps`: Farklı sınıflar için `cross_iou=0.62`, iç-içe bastırma `(min_ratio >= 0.92 and iou >= 0.45)` yap.
+  - `engine.py:merge_foveated_detections`: Farklı sınıflar için `iou_ij >= 0.62 or (min_ratio >= 0.92 and iou_ij >= 0.45)` yap.
+  - `tracker.py:_extract_change_boxes`: `k_close` çekirdeğini `3×3` yaparak yakın iki cismin tek blokta yapışmasını azalt.
+  - `infer.py:299`: `chams_cache` anahtarına hafif bir yenileme penceresi (ör. `frame_idx // 15`) ekle.
+  - `tests/test_core_logic.py`'ye çapraz büyük kutu + kenarına yakın küçük farklı-sınıf kutunun (Çekiç + Kalem) ikisinin de korunduğunu doğrulayan test ekle.
+
+---
+
 ## Doğrulama Komutları (Düzeltmeler Sonrası Çalıştırılacak)
 
 ```bash
