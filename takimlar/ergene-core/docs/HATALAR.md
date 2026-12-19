@@ -1,11 +1,12 @@
 # Ergene-Core — Hata Listesi ve Pazar Sabahı Final Teslim Görevleri (`HEAD: 5d4e24b`, YOLOX-s-lite v10)
 
-> **Hedef:** Okuldaki RTX 5060 bilgisayarda çalışan AI ajanının (Antigravity) Pazar sabahı (20 Aralık 2026) bu dalı (`hatalar`) çekip aşağıda açık kalan **Pazar Sabahı Final Teslim Paketi (`PAZAR-01` .. `PAZAR-07`)** görevlerini sırayla, eksiksiz uygulaması için hazırlanmıştır.
+> **Hedef:** Okuldaki RTX 5060 bilgisayarda çalışan AI ajanının (Antigravity) Pazar sabahı (20 Aralık 2026) bu dalı (`hatalar`) çekip aşağıda açık kalan **Pazar Sabahı 1.'lik ve Final Teslim Paketi (`PAZAR-01` .. `PAZAR-10`)** görevlerini sırayla, eksiksiz uygulaması için hazırlanmıştır.
 >
-> **GÜNCEL YETKİ VE KISITLAR (18 Aralık 2026 Güncellemesi):**
-> - **YETKİLİ:** `takimlar/ergene-core/README.md`, `model/README.md`, `docs/DENEY_RAPORU.md` dosyalarını **final `v10` O1 ölçümüyle birebir senkronize edebilirsin** (önceki "README'ye dokunma" kuralı Pazar sabahı teslimi için kaldırıldı).
+> **GÜNCEL YETKİ VE KISITLAR (19 Aralık 2026 Güncellemesi):**
+> - **YETKİLİ:** `takimlar/ergene-core/README.md`, `model/README.md`, `docs/DENEY_RAPORU.md` dosyalarını **final `v10` O1 ölçümüyle birebir senkronize edebilirsin** ve `README.md` altına rakip adı geçmeden nesnel **Geliştirme Kronolojisi** tablosu ekleyebilirsin.
 > - **YETKİLİ:** Resmi `t3gemstone/challenge-01` PR'ı için `upstream/main` üzerinden **tek temiz, anonim commit'li `submit/ergene-core` teslim dalı** oluşturabilirsin (`docs/HATALAR.md` bu PR dalından silinecek, `hatalar` dalında kalacak).
-> - **DOKUNMA:** `takimlar/ergene-core/test-seti/` ve `takimlar/ergene-core/model/` ikili ağırlıklarına (`model.onnx`, `artifacts/*`) **DOKUNMA**.
+> - **KRİTİK:** `origin/main` dalındaki 26 Kas → 20 Ara tarihli commit geçmişini **ASLA silme/rebase/force-push etme** (etik inceleme için zaman damgalı kanıt).
+> - **DOKUNMA (Kilit):** `takimlar/ergene-core/test-seti/` ve `takimlar/ergene-core/model/` içindeki `v10` ağırlıklarını **ezme** (`PAZAR-07` opsiyonel `V11` denemesi yalnızca ayrı klasörde yapılır ve tüm testlerde `V10`'u geçmedikçe terfi ettirilmez).
 > - **DOKUNMA:** `5d4e24b` ile eklenen gizli çevrimdışı `/anime` UI modunu **KORU** (kaldırma).
 > - **ŞARTNAME MD. 8 (PII / ANONİMLİK):** `README.md` içindeki anonimleştirilmiş GitHub kullanıcı adlarını (`TheChefMamii`, `ervinnasiri-99`, `erenuzn5810`) ve `Danışman: var` bilgisini **KORU**; hiçbir dosya veya commit yazarında gerçek ad-soyad / e-posta (PII) bulunmasın.
 > - `olcum/kontrol.py --takim ergene-core` **0 hata / 0 uyarı** geçmek zorundadır.
@@ -236,9 +237,11 @@
 
 ---
 
-## Pazar Sabahı Final Teslim & PR Hazırlık Görevleri (20 Aralık 2026 — Okul PC Antigravity)
+## Pazar Sabahı 1.'lik & Final Teslim Görevleri (20 Aralık 2026 — Okul PC Antigravity)
 
-> **Not:** `HATA-01..HATA-21` tamamlandı (`[x]`). Aşağıdaki `PAZAR-01` .. `PAZAR-06` maddelerini sırayla eksiksiz uygula; `PAZAR-07` yalnızca kullanıcının demo videosu yüklemesi ve final PR onayı içindir.
+> **Not:** `HATA-01..HATA-21` tamamlandı (`[x]`). Aşağıdaki `PAZAR-01` .. `PAZAR-09` maddelerini sırayla eksiksiz uygula; `PAZAR-10` kullanıcının demo videosu yüklemesi ve final PR onayı içindir.
+>
+> **KRİTİK KRONOLOJİ KURALI:** `TheChefMamii/Ergene-Core:main` dalındaki 26 Kasım → 20 Aralık tarihli commit geçmişini **ASLA silme / squash / rebase / force-push etme**! Etik inceleme için zaman damgalı geliştirme kanıtıdır. Resmi PR yalnızca `submit/ergene-core` dalından tek temiz anonim commit olarak açılır.
 
 ### [ ] PAZAR-01: `HATA-22` (`origin/exp/thechefmami`, commit `f602484`) Birleştirme & Doğrulama
 - **Durum:** `HATA-22` düzeltmesi (`f602484`: `engine.py`, `infer.py`, `self_test.py`, `tracker.py`, `tests/test_core_logic.py`) hazır ancak şu an **yalnızca `origin/exp/thechefmami` dalında**; `origin/main` ve `origin/hatalar` dallarında henüz yok!
@@ -247,28 +250,51 @@
   2. `tests/test_core_logic.py` içindeki yeni yakın-cisim (`Çekiç + Kalem`) testinin ve tüm birim testlerin geçtiğini doğrula.
   3. Tamamlandığında yukarıdaki `HATA-22` maddesini `[x]` yap.
 
-### [ ] PAZAR-02: `SORU-01` (`v9` / `v10` Overfitting & Sıfır Veri Sızıntısı Kanıtı)
+### [ ] PAZAR-02: `SORU-01` & Yeniden Üretilebilirlik Kanıt Dosyaları (`+1–2 puan`)
 - **Aksiyon:** Okuldaki RTX 5060 makinesindeki eğitim verisi (`train.json` + TIDL kalibrasyon görselleri) ile `takimlar/ergene-core/test-seti/` (300 görsel) ve `saha_test_v5/` (27 görsel) arasında:
   1. Dosya adı + MD5/SHA256 kesişiminin kesin olarak **`0`** olduğunu doğrula.
-  2. `v10` (5-renk jumper `Wire` düzeltmesi, `21/23` holdout, `0.658` FP32) için seçilen epoch (`ep*_ema`), fiziksel veri karışım oranı (`%`) ve aşırı öğrenme (overfitting) olmadığını gösteren kısa özet kanıtı `docs/DENEY_RAPORU.md` içine ekle.
-  3. Yukarıdaki `SORU-01` maddesini `[x]` yap.
+  2. `v10` (5-renk jumper `Wire` düzeltmesi, `21/23` holdout, `0.658` FP32) için seçilen epoch (`ep*_ema`), fiziksel veri karışım oranı (`%`) ve aşırı öğrenme (overfitting) analizini `docs/DENEY_RAPORU.md` içine ekle.
+  3. Eksik yeniden üretilebilirlik dosyalarını `takimlar/ergene-core/training/` ve `docs/` altına ekle:
+     - `training/leakfree_split.json` (veya yeniden üretilebilir hash/split manifesti)
+     - `training/training_config_v10.json`
+     - `docs/per_class_ap50_v10.csv` (31 sınıf bazlı AP50)
+     - `docs/confusion_matrix_v10.png` (veya özet tablo)
+  4. Yukarıdaki `SORU-01` maddesini `[x]` yap.
 
-### [ ] PAZAR-03: Gerçek T3 Gemstone O1 Üzerinde `YOLOX-s-lite v10` Final Çevrimdışı Ölçümü
+### [ ] PAZAR-03: Gerçek T3 Gemstone O1 Üzerinde `YOLOX-s-lite v10` Final Çevrimdışı Ölçümü (`+2 puan`)
 - **Aksiyon:** `PAZAR-01` (`HATA-22`) birleştirildikten sonra gerçek **T3 Gemstone O1 (`t3-gem-o1-edgeai 11.0`, internetsiz)** üzerinde:
   1. `model/SHA256SUMS` dosyasının `v10` ağırlıklarıyla `sha256sum -c SHA256SUMS` doğrulamasından geçtiğini kesinleştir (uyuşmazlık varsa `v10` dosyaları için `SHA256SUMS`'ı yenile).
   2. Repo kökünden `sudo python3 olcum/calistir.py --takim ergene-core` çalıştır.
-  3. Üretilen `sonuc.json` değerlerini (`mAP@0.5`, `fod_ap_50`, `mAP@0.5:0.95`, `AR@100`, `fps`, `gecikme_ort_ms`, `gecikme_p95_ms`, `c7x_ort_ms`, `c7x_dugum_sayisi`, `cpu_fallback_dugum`, `kurulum_sn`, `calistirma_sn`, `DDR_SHARED_MEM`) kaydet.
+  3. Üretilen `sonuc.json` ve `ozet.json` dosyalarını `takimlar/ergene-core/docs/` altına kanıt olarak kopyala (`mAP@0.5`, `fod_ap_50`, `mAP@0.5:0.95`, `AR@100`, `fps`, `gecikme_ort_ms`, `gecikme_p95_ms`, `c7x_ort_ms`, `c7x_dugum_sayisi`, `cpu_fallback_dugum`, `kurulum_sn`, `calistirma_sn`, `DDR_SHARED_MEM`).
 
-### [ ] PAZAR-04: `README.md`, `model/README.md` ve `docs/DENEY_RAPORU.md` Tam `v10` Senkronizasyonu
-- **Kök Sorun:** Şu an `takimlar/ergene-core/README.md` hâlâ **`v7`** rakamlarını (`0.6618`, `0.9676`, `103.2 FPS`, `20/23`), `model/README.md` ve `docs/DENEY_RAPORU.md` ise **`v9`** rakamlarını gösteriyor; oysa depodaki aktif model **`YOLOX-s-lite v10`** (`5d4e24b`).
+### [ ] PAZAR-04: Yeni Bilgisayarsız Düzenek Fotoğrafları (`docs/duzenek.jpg` & `docs/duzenek_genel.jpg`)
+- **Gerekçe:** Önceki fotoğraflarda yanda bilgisayar göründüğü için dışarıdan bakıldığında harici PC kullanılıyor algısı oluşabiliyor.
+- **Aksiyon:**
+  1. Masadan tüm PC/laptop'ları kaldır; **yalnızca açık kasa T3 Gemstone O1 (`5V USB-C` + `CSI0 OV5647` [+ HDMI]) + siyah pist maketi + canlı Web FOD Radar gösteren monitör** görünen 2 yeni net fotoğraf çek.
+  2. EXIF metadata temizle ve `takimlar/ergene-core/docs/duzenek.jpg` (yakın plan) ile `takimlar/ergene-core/docs/duzenek_genel.jpg` (geniş plan) dosyalarını güncelle.
+
+### [ ] PAZAR-05: `README.md`, `model/README.md` ve `docs/DENEY_RAPORU.md` Tam `v10` Senkronizasyonu + Geliştirme Kronolojisi (`+1 puan`)
+- **Kök Sorun:** Şu an `takimlar/ergene-core/README.md` hâlâ **`v7`** rakamlarını (`0.6618`, `0.9676`, `103.2 FPS`, `20/23`), `model/README.md` ve `docs/DENEY_RAPORU.md` ise **`v9`** rakamlarını gösteriyor; aktif model **`YOLOX-s-lite v10`** (`5d4e24b`).
 - **Aksiyon:**
   1. Üç belgeyi de `PAZAR-03`'ten çıkan **gerçek `v10` O1 `sonuc.json` değerleriyle** birebir eşitle (5-renk jumper `Wire` düzeltmesi, `21/23` holdout, `HATA-22` yakın-cisim koruması dahil).
-  2. `README.md` içindeki kurulum/çalıştırma bloklarını kontrol et (`kurulum.sh`, `degerlendir.sh`, `requirements.txt` güncel ve tutarlı olsun).
-  3. **Şartname md. 8 Kuralı:** `Takım ve lisans` bölümündeki anonim GitHub kullanıcı adlarını (`TheChefMamii`, `ervinnasiri-99`, `erenuzn5810`) ve `Danışman: var` satırını **KORU** (gerçek ad-soyad yazma).
-  4. `Demo videosu` başlığını Pazar sabahı çekilecek YouTube bağlantısının hemen yapıştırılabileceği şekilde temiz bırak (kullanıcı linki verince ekle).
-  5. Gizli `/anime` UI moduna **DOKUNMA** (kalsın).
+  2. `README.md` → `## Bu yarışmadaki katkı` altına **rakip adı geçmeden**, nesnel bir **"Geliştirme Kronolojisi (GitHub Zaman Damgalı)"** tablosu ekle (26 Kas → 7 Ara `d50d2d8` → 8 Ara `3830c5a` → 9 Ara `179ba15` → 12 Ara `7c49c4c` → 13 Ara `69a9455` → 14 Ara Forum #1068 → 15 Ara `012bafb` → 16 Ara `a42631a` & `90eefc7` → 18–20 Ara V10).
+  3. `README.md` kurulum/çalıştırma bloklarını doğrula (`kurulum.sh`, `degerlendir.sh`, `requirements.txt` güncel ve tutarlı olsun).
+  4. **Şartname md. 8 Kuralı:** `Takım ve lisans` bölümündeki anonim GitHub kullanıcı adlarını (`TheChefMamii`, `ervinnasiri-99`, `erenuzn5810`) ve `Danışman: var` satırını **KORU** (gerçek ad-soyad yazma).
+  5. `Demo videosu` başlığını Pazar sabahı çekilecek YouTube bağlantısının hemen yapıştırılabileceği şekilde temiz bırak (kullanıcı linki verince ekle).
+  6. Gizli `/anime` UI moduna **DOKUNMA** (kalsın).
 
-### [ ] PAZAR-05: Tam Otomatik Doğrulama Paketi (`0 Hata / 0 Uyarı`)
+### [ ] PAZAR-06: Genişletilmiş Bağımsız Fiziksel Saha Testi (`+1–2 puan`)
+- **Gerekçe:** Mevcut bağımsız fiziksel holdout seti küçük (`27` kare: `23` nesneli, `4` boş).
+- **Aksiyon:**
+  1. Eğitimde **kesinlikle kullanılmamış** en az **60–100+ yeni 1080p O1 kare** topla (boş pist, düşük ışık, gölge değişimi, çoklu nesne, farklı açılar ve mümkünse eğitimde görülmemiş 2–3 yeni metal/plastik cisim).
+  2. `v10` üzerinde koşturup precision/recall/FP oranlarını `docs/DENEY_RAPORU.md` ve `README.md`'ye ekle. (Mevcut `saha_test_v5` 27 kare sonucunu koru, yeni geniş testi ayrıca raporla.)
+
+### [ ] PAZAR-07: (Opsiyonel & Korumalı) Track C — Güvenli `V11` Sınıflandırma Teşhisi (`+1–3 puan`)
+- **GÜVENLİK KİLİDİ:** **Yalnızca** `PAZAR-01..06` tamamen bitip `V10` yedeği alındıktan sonra vakit kalırsa yap! `model/` altındaki `V10` ağırlıklarını **asla ezme** — ayrı bir deney klasöründe çalış.
+- **Odak:** `PlasticPart → PaintChip` (`14/14`), `ClampPart → Wire` (`9/9`), `LuggagePart → Pen` (`9/14`), `Nail → Screw` (`8/10`), `Nut → Washer` (`8/13`) karışıklıkları ve `V3 (199/300) → V10 (189/300)` gerilemesi (catastrophic forgetting / fiziksel karışım ağırlığı / etiket tutarlılığı kontrolü).
+- **Terfi Şartı:** `V11` **yalnızca** hem 300 görüntülük `test-seti/`'nde (`mAP@0.5 > 0.658`, `fod_ap_50 >= 0.97`) hem de `PAZAR-06` geniş fiziksel holdout setinde `V10`'u açıkça geçerse ve O1'de yeniden ölçülürse `model/` klasörüne alınır; aksi halde **`V10` ile teslim edilir**.
+
+### [ ] PAZAR-08: Tam Otomatik Doğrulama Paketi (`0 Hata / 0 Uyarı`)
 Aşağıdaki 5 komutun tamamı tek bir hata/uyarı olmadan geçmelidir:
 ```bash
 python3 olcum/kontrol.py --takim ergene-core
@@ -278,8 +304,8 @@ python3 -m unittest discover -s takimlar/ergene-core/tests -v
 python3 takimlar/ergene-core/src/self_test.py --with-eval
 ```
 
-### [ ] PAZAR-06: Resmi `t3gemstone/challenge-01` PR'ı İçin Tek-Commit, Anonim Teslim Dalı (`submit/ergene-core`)
-- **Hedef:** Şartname gereği PR yalnızca `takimlar/ergene-core/` klasörünü içermeli, kök dizinde hiçbir ekstra dosya değişmemeli, iç not dosyası (`HATALAR.md`) PR'a girmemeli ve commit geçmişinde gerçek ad-soyad (PII, Şartname md. 8) bulunmamalıdır.
+### [ ] PAZAR-09: Resmi `t3gemstone/challenge-01` PR'ı İçin Tek-Commit, Anonim Teslim Dalı (`submit/ergene-core`)
+- **Hedef:** PR yalnızca `takimlar/ergene-core/` klasörünü içermeli, kök dizinde hiçbir ekstra dosya değişmemeli, iç not dosyası (`HATALAR.md`) PR'a girmemeli ve PR commit'inde gerçek ad-soyad (PII, Şartname md. 8) bulunmamalıdır. (`origin/main` geçmişi **aynen korunur**.)
 - **Aksiyon:**
   1. Upstream remote ekle (yoksa): `git remote add upstream https://github.com/t3gemstone/challenge-01.git && git fetch upstream`
   2. `upstream/main` üzerinden temiz dal aç: `git checkout -B submit/ergene-core upstream/main`
@@ -297,7 +323,7 @@ python3 takimlar/ergene-core/src/self_test.py --with-eval
      ```
   8. `submit/ergene-core` dalını fork'a (`origin`) pushla (kullanıcı demo videosunu ekleyince tek küçük amend/commit ile güncellenip PR açılacak).
 
-### [ ] PAZAR-07: Son İnsan Adımı (Kullanıcı Onayı & Teslim — Son Tarih: 20 Ara 2026, 23:59 TSİ)
-- `docs/DEMO_SENARYOSU.md` akışıyla **75–85 sn kesintisiz, kurgusuz** canlı O1 demo videosunu çekip YouTube'a (Liste Dışı / Herkese Açık) yükle.
+### [ ] PAZAR-10: Son İnsan Adımı (Kullanıcı Onayı & Teslim — Son Tarih: 20 Ara 2026, 23:59 TSİ)
+- `docs/DEMO_SENARYOSU.md` (veya `forum_paylasimlari/demo_video_script.md`) akışıyla **78–82 sn kesintisiz, kurgusuz** canlı O1 demo videosunu çekip YouTube'a (Liste Dışı / Herkese Açık) yükle. **Kadrajda O1'e harici PC bağlı olmadığı net görünsün.**
 - YouTube bağlantısını `submit/ergene-core` dalındaki `takimlar/ergene-core/README.md` → `## Demo videosu` bölümüne ekleyip pushla.
 - `submit/ergene-core` → `t3gemstone/challenge-01:main` Pull Request'ini aç, GitHub Actions `takim-kontrolu.yml` yeşil tikini doğrula.
