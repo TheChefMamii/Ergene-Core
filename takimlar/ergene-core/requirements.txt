@@ -1,0 +1,2 @@
+# Ek Python paketleri gerekmez; numpy==1.26.4, OpenCV (cv2 4.5.4) ve onnxruntime (t3-onnxruntime 1.15.0)
+# referans T3 Gemstone O1 (t3-gem-o1-edgeai 11.0) ortamında önceden kurulu gelir.
