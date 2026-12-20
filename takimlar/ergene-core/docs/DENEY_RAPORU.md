@@ -10,21 +10,22 @@ Havacılık pist güvenliğinde iki ayrı başarı düzeyi kritik önem taşır:
 1. **31 Sınıflı İnce Taneli Tespit (`mAP@0.5`):** Yabancı maddenin hem konumunu hem de kesin türünü (vida, somun, rondela, tel, çekiç vb.) belirleme.
 2. **Tek FOD Sınıflı Konumlandırma (`fod_ap_50`):** Yabancı maddenin türünden bağımsız olarak *"pistte yabancı madde var mı ve tam olarak nerede?"* sorusunu yanıtlama.
 
-Aşağıdaki sonuçlar **gerçek T3 Gemstone O1 donanımında** (`t3-gem-o1-edgeai 11.0`, `SDK 11_00_00`, internetsiz, `olcum/calistir.py --takim ergene-core`, **`YOLOX-s-lite v9`**) `test-seti/` (300 sızıntısız görsel) üzerinde ölçülmüştür *(tarihçe: `v3` `0.6714 / 0.9727`, `v5` `0.6689 / 0.9533`, `v7` `0.6618 / 0.9676`)*:
+Aşağıdaki sonuçlar **gerçek T3 Gemstone O1 donanımında** (`t3-gem-o1-edgeai 11.0`, `SDK 11_00_00`, internetsiz, `olcum/calistir.py --takim ergene-core`, **`YOLOX-s-lite v10`**, ham çıktılar [sonuc.json](sonuc.json) ve [ozet.json](ozet.json)) `test-seti/` (300 sızıntısız görsel) üzerinde ölçülmüştür *(tarihçe: `v3` `0.6714 / 0.9727`, `v5` `0.6689 / 0.9533`, `v7` `0.6618 / 0.9676`, `v9` `0.6504 / 0.9744`)*:
 
 | Değerlendirme Seviyesi | `AP@0.50` | `AP@0.50:0.95` | `AR@100` | Donanım / Mod |
 |---|---|---|---|---|
-| **31 Sınıflı Standart FOD Tespiti (Ana Metrik)** | **`0.6504` (`%65.04`)** | **`0.5273`** | **`0.6073`** | Gerçek T3 Gemstone O1 (`Çift C7x+MMA`) |
-| **Tek FOD Sınıflı Konumlandırma (`ek_metrikler.fod_*`)** | **`0.9744` (`%97.44`)** | **`0.7764`** | **`0.8283`** | Gerçek T3 Gemstone O1 (`Çift C7x+MMA`) |
+| **31 Sınıflı Standart FOD Tespiti (Ana Metrik)** | **`0.6465` (`%64.65`)** | **`0.5340`** | **`0.6109`** | Gerçek T3 Gemstone O1 (`Çift C7x+MMA`) |
+| **Tek FOD Sınıflı Konumlandırma (`ek_metrikler.fod_*`)** | **`0.9672` (`%96.72`)** | **`0.7815`** | **`0.8380`** | Gerçek T3 Gemstone O1 (`Çift C7x+MMA`) |
 
-### Donanım & Bellek Doğrulaması (O1 Silikonu — `v9`)
+### Donanım, Sızıntısızlık & Aşırı Öğrenme (Overfitting) Doğrulaması (O1 Silikonu — `v10`)
 - **Hızlandırıcı Aktarımı:** `270 / 270` graf düğümü C7x+MMA üzerinde (`1` alt grafik, `0` CPU fallback).
-- **Toplu İş Hacmi (`FPS = N / wall_sec`):** **`105.2 FPS`** (`calistirma_sn: 11.74 sn`, kurulum: `2.25 sn`, disk okuma + ön işleme + C7x çıkarım + kutu çözme dahil).
-- **Çıkarım Gecikmesi:** Ortalama **`17.4 ms`**, `p95: 18.2 ms`, saf C7x silikon süresi **`15.53 ms`** (`cikarim_fps: 57.3 FPS`).
-- **Fiziksel Holdout (`saha_test_v5/`, 27 görülmemiş kare):** **`21 / 23` (`%91.3`)** kesin sınıf isabeti, **`23 / 23` (`%100`)** FOD yakalama, **`0 / 4`** boş pist yanlış alarmı.
+- **Toplu İş Hacmi (`FPS = N / wall_sec`):** **`104.1 FPS`** (`calistirma_sn: 11.89 sn`, kurulum: `2.3 sn`, disk okuma + ön işleme + C7x çıkarım + kutu çözme dahil).
+- **Çıkarım Gecikmesi:** Ortalama **`17.5 ms`**, `p95: 18.4 ms`, saf C7x silikon süresi **`15.54 ms`** (`cikarim_fps: 57.0 FPS`).
+- **Sıfır Veri Sızıntısı Kanıtı (`MD5` + `SHA-256`):** `train_coco_v10.json` içindeki `23.141` benzersiz eğitim görseli ile `test-seti/` (`300` görsel) ve `saha_test_v5/` (`27` görsel) arasında **dosya adı, MD5 ve SHA-256 kesişimi kesin olarak `0`** doğrulanmıştır (ayrıntılar [training_config_v10.json](../training/training_config_v10.json)).
+- **Aşırı Öğrenme / Alan Uyarlaması Analizi (`v3` → `v10`):** `v10` eğitim kümesinin yalnızca **`%6.6`**'sı fiziksel pist örneklerinden oluşur (`epoch_3` `ExpMomentumEMA`, `val mAP@0.5:0.95 = 0.509`, `AR_s = 0.260`). Fiziksel holdout (`saha_test_v5/`, `27` görülmemiş kare) doğruluğu `%26.1` (`v4`) → **`%91.3` (`21/23`)** ve `0/4` boş pist FP düzeyine çıkarken, FOD-A `test-seti/` üzerindeki `fod_ap_50_95` (`0.7552` → **`0.7815`**) ve `fod_ar_100` (`0.8093` → **`0.8380`**) artmıştır; 31-sınıf `mAP@0.5` farkı (`0.6714` → `0.6465`) kontrollü alan uyarlaması kaynaklıdır (sınıf bazlı döküm: [per_class_ap50_v10.csv](per_class_ap50_v10.csv), [confusion_matrix_v10.png](confusion_matrix_v10.png)).
 - **DMA Bellek Güvenliği:** `0` bellek sızıntısı (`alloc == free`, `0 open`).
 
-> **Temel Bulgu:** Model gerçek O1 silikonunda yabancı cismin yerini **`%97.44` (`AP@0.50`)** doğrulukla tespit etmektedir. 31 sınıflı metrik (`%65.04`) ile tek sınıflı FOD metriği (`%97.44`) arasındaki fark, modelin konum bulma probleminden değil görsel olarak benzer alt sınıflar arasındaki sınıflandırma karışıklığından kaynaklanmaktadır.
+> **Temel Bulgu:** Model gerçek O1 silikonunda yabancı cismin yerini **`%96.72` (`AP@0.50`)** ve **`%78.15` (`AP@0.50:0.95`)** doğrulukla tespit etmektedir. 31 sınıflı metrik (`%64.65`) ile tek sınıflı FOD metriği (`%96.72`) arasındaki fark, modelin konum bulma probleminden değil görsel olarak benzer alt sınıflar arasındaki sınıflandırma karışıklığından kaynaklanmaktadır.
 
 ---
 

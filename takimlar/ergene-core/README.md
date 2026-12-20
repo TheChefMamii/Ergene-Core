@@ -32,8 +32,8 @@ Kurulum tamamlandıktan sonra uygulama internet bağlantısı olmadan çalışma
 ```bash
 git clone https://github.com/TheChefMamii/Ergene-Core.git
 cd Ergene-Core
-pip3 install -r takimlar/ergene-core/requirements.txt
-sudo python3 takimlar/ergene-core/src/infer.py --camera auto --web-port 8080 --model takimlar/ergene-core/model/model.onnx --artifacts takimlar/ergene-core/model/artifacts --classes takimlar/ergene-core/model/siniflar.txt --enhance-lowlight
+bash takimlar/ergene-core/kurulum.sh
+sudo python3 takimlar/ergene-core/src/infer.py --camera auto --cam-width 1920 --cam-height 1080 --cores 2 --web-port 8080 --model takimlar/ergene-core/model/model.onnx --artifacts takimlar/ergene-core/model/artifacts --classes takimlar/ergene-core/model/siniflar.txt
 sudo python3 olcum/calistir.py --takim ergene-core
 ```
 
@@ -46,7 +46,7 @@ sudo python3 olcum/calistir.py --takim ergene-core
 - **Başarım metriği ve gerekçesi:** Ana metrik `mAP@0.5`; pist üzerindeki vida, somun, çivi ve tel gibi milimetrik nesnelerde kaçırılan her cisim motor hasarı riski taşıdığı için 0.5 IoU eşiğinde yüksek geri çağırma (recall) ve sınıf dengeli doğruluk en uygun ölçüttür. İkincil metrikler olarak `mAP@0.5:0.95`, `AR@100`, uçtan uca toplu iş hacmi (`FPS = N / wall_sec`), ortalama / p95 çıkarım gecikmesi (ms) ve saf C7x silikon süresi (`c7x_ort_ms`) raporlanır.
 - **Eğitim verisi:** FOD-A v2.1 veri seti (arXiv:2110.03072, Academic/Research lisansı, 400×400, 31 sınıf: `AdjustableClamp`, `AdjustableWrench`, `Battery`, `Bolt`, `BoltNutSet`, `BoltWasher`, `ClampPart`, `Cutter`, `FuelCap`, `Hammer`, `Hose`, `Label`, `LuggagePart`, `LuggageTag`, `MetalPart`, `MetalSheet`, `Nail`, `Nut`, `PaintChip`, `Pen`, `PlasticPart`, `Pliers`, `Rock`, `Screw`, `Screwdriver`, `SodaCan`, `Tape`, `Washer`, `Wire`, `Wood`, `Wrench`) + sızıntısız 2.000 boş zemin negatif kırpması.
 - **Test verisi ve veri sızıntısı önleme:** `test-seti/` klasöründe YOLO normalize biçiminde 300 görüntü ve etiket bulunur (`siniflar.txt`, `goruntuler/`, `etiketler/`). FOD-A 151 video sekansının 15 FPS ardışık karelerinden oluştuğu için rastgele kare bölmesi zamansal veri sızıntısına (data leakage) yol açmaktadır. Bu projede 28 çoklu-sekans sınıfı tamamen ayrık video sekanslarıyla (~%80 eğitim / ~%20 doğrulama) bölünmüş, tek sekanslı 3 sınıfta (`AdjustableWrench`, `Tape`, `Wood`) ise ilk %72 eğitim ve son %18 doğrulama arasına %10'luk zamansal karantina tamponu bırakılmıştır. `test-seti/` yalnızca sızıntısız doğrulama kümesinden, 31 sınıfı ve 6 çevre koşulunu (`Dry/Wet × Bright/Dim/Dark`) kapsayacak şekilde üretilmiştir; eğitim ve TIDL kalibrasyonunda kesinlikle kullanılmamıştır.
-- **Eğitim süreci:** `edgeai-tensorlab` (`edgeai-mmdetection`) altyapısıyla `YOLOX-s-lite` üzerinde 30 epoch (`ep25_ema` ağırlığı seçildi) fine-tuning. Küçük FOD nesnelerinin yok olmasını önlemek için `RandomAffine` ölçek aralığı `(0.5, 1.5)` ile sınırlandırılmış, boş zemin sahte tespitlerini azaltmak için 2.000 sızıntısız negatif kırpma eklenmiş, renk/ışık genellemesi için `YOLOXHSVRandomAug` uygulanmıştır.
+- **Eğitim süreci:** `edgeai-tensorlab` (`edgeai-mmdetection`) altyapısıyla `YOLOX-s-lite` üzerinde aşamalı alan uyarlaması (`v1` → `v3` → `v7` → `v9` → `v10`, son aşama `epoch_3` `ExpMomentumEMA`, ayrıntılar [training/training_config_v10.json](training/training_config_v10.json)). Küçük FOD nesnelerinin yok olmasını önlemek için `RandomAffine (0.5, 1.5)`, boş zemin sahte tespitlerini önlemek için `2.000` sızıntısız negatif kırpma, çok açılı (`0–360°`) Copy-Paste, 5 renk jumper kablo (`Wire`) ve `c7x_2` zoom kırpmaları uygulanmıştır. `23.141` benzersiz eğitim dosyası ile `test-seti/` (300 görsel) ve `saha_test_v5/` (27 görsel) arasında **dosya adı, MD5 ve SHA-256 kesişimi kesin olarak `0`** doğrulanmıştır.
 - **Hızlandırıcıya derleme:** TI `tidl-tools` (`11_00_06_00`, hedef `AM67A`, `platform=J7`, `version=11.1`, `c7x_firmware_version=11_00_00_00`) ile `TIDLCompilationProvider` kullanılarak 8-bit per-channel PTQ (`quantization_scale_type=4`) + ilk konvolüsyon ve 9 tespit başı katmanında 16-bit karma hassasiyet (`output_feature_16bit_names_list`) uygulanmıştır. Kalibrasyon kümesi tüm 31 sınıfı ve 6 hava/ışık koşulunu kapsayan sızıntısız örneklerden oluşur.
 - **Hızlandırıcıda / CPU'da çalışan kısım:** `uint8 → float` giriş dönüşümü (`Cast`), `CSPDarknet` omurgası, `YOLOXPAFPN` boyun katmanları, `YOLOXHead` konvolüsyonları ve kutu çözme/NMS (`TIDL_DetectionOutputLayer`) düğümlerinin tamamı ONNX Runtime `TIDLExecutionProvider` ile AM67A C7x/MMA hızlandırıcısında çalışır (`270/270` düğüm, `0` CPU fallback). Yeniden boyutlandırma (`preprocess_corner`), çıktı koordinat ölçekleme (`decode_outputs`), arka plan kalibrasyonu (`StaticBackgroundCalibrator`), `FODTracker`, `ICM-20948` SPI IMU ve gömülü Web FOD Radar sunucusu ARM CPU üzerinde çalışır.
 - **Hazır model kullanıldıysa:** TI `edgeai-modelzoo` `yolox_s_lite` (Megvii YOLOX tabanlı, Apache-2.0 / BSD-3-Clause lisansı) FOD-A veri seti üzerinde yeniden eğitilmiştir.
@@ -57,22 +57,21 @@ sudo python3 olcum/calistir.py --takim ergene-core
 
 ### 1. Çevrimdışı Toplu Değerlendirme (`olcum/calistir.py` — 300 görsel, `test-seti/`, internetsiz)
 
-Gerçek **T3 Gemstone O1 (`TI AM67A / J722S`, `t3-gem-o1-edgeai 11.0`, `SDK 11_00_00`)** donanım ölçümleri (`1` alt grafik, `270/270` düğüm C7x+MMA üzerinde, `0` CPU fallback, `DDR_SHARED_MEM: 16 alloc / 16 free / 0 open`):
+Gerçek **T3 Gemstone O1 (`TI AM67A / J722S`, `t3-gem-o1-edgeai 11.0`, `SDK 11_00_00`)** donanım ölçümleri (`1` alt grafik, `270/270` düğüm C7x+MMA üzerinde, `0` CPU fallback, `0` DMA sızıntısı; ham jüri çıktıları: [docs/sonuc.json](docs/sonuc.json), [docs/ozet.json](docs/ozet.json)):
 
 | Model / Donanım Modu (T3 Gemstone O1) | 31-Sınıf `mAP@0.5` | 1-Sınıf FOD `AP@0.5` | `mAP@0.5:0.95` | `AR@100` | Toplu İş Hacmi (`N / wall_sec`) | Tek Kare Çıkarım ort / p95 (ms) | Saf C7x (`c7x_ort_ms`) | Toplam `calistir.py` Süresi |
 |---|---|---|---|---|---|---|---|---|
-| **Mevcut `YOLOX-s-lite v7` (`24` fiziksel sınıf, çoklu-FOD & zoom artırma) — Çift C7x+MMA** | **`0.6618`** | **`0.9676` (`%96.76`)** | **`0.5372`** | **`0.6150`** | **`103.2 FPS`** | **`17.7 / 19.7 ms`** | **`15.65 ms`** | **`11.84 sn`** |
+| **Mevcut `YOLOX-s-lite v10` (`24` fiziksel sınıf + çok açılı `Hammer`/`Screw` + 5 renk jumper `Wire`) — Çift C7x+MMA** | **`0.6465`** | **`0.9672` (`%96.72`)** | **`0.5340`** | **`0.6109`** | **`104.1 FPS`** | **`17.5 / 18.4 ms`** | **`15.54 ms`** | **`11.89 sn`** |
+| Önceki `YOLOX-s-lite v9` (çok açılı `Hammer`/`Screw`) — Çift C7x+MMA | `0.6504` | `0.9744` (`%97.44`) | `0.5273` | `0.6073` | `105.2 FPS` | `17.4 / 18.2 ms` | `15.53 ms` | `11.74 sn` |
+| Önceki `YOLOX-s-lite v7` (`24` fiziksel sınıf, çoklu-FOD & zoom) — Çift C7x+MMA | `0.6618` | `0.9676` (`%96.76`) | `0.5372` | `0.6150` | `103.2 FPS` | `17.7 / 19.7 ms` | `15.65 ms` | `11.84 sn` |
 | Önceki `YOLOX-s-lite v5` (`24` fiziksel saha sınıfı, `106` kare) — Çift C7x+MMA | `0.6689` | `0.9533` (`%95.33`) | `0.5341` | `0.6221` | `102.5 FPS` | `17.8 / 19.7 ms` | `15.67 ms` | `8.8 sn` |
-| Önceki `YOLOX-s-lite v4` (`saha_v4`: 26 kare) — Çift C7x+MMA | `0.6697` | `0.9691` (`%96.91`) | `0.5417` | `0.6217` | `104.3 FPS` | `17.6 / 19.7 ms` | `15.67 ms` | `8.8 sn` |
 | Önceki `YOLOX-s-lite v3` (`saha_v3`: 15 kare) — Çift C7x+MMA | `0.6714` | `0.9727` (`%97.27`) | `0.5375` | `0.6225` | `102.3 FPS` | `18.0 / 20.0 ms` | `16.03 ms` | `8.83 sn` |
-| Önceki `YOLOX-s-lite v2` — Çift C7x+MMA (2K boş zemin negatifi) | `0.6661` | `0.9665` (`%96.65`) | `0.5375` | `0.6081` | `103.3 FPS` | `17.8 / 18.5 ms` | `15.92 ms` | `8.67 sn` |
 | İlk `YOLOX-tiny-lite v1` — Çift C7x+MMA (Referans Baseline) | `0.6229` | — | `0.5176` | `0.5798` | `111.7 FPS` | `14.7 / 16.5 ms` | `12.42 ms` | `7.41 sn` |
 
-- **Bağımsız Fiziksel Pist Doğrulaması (`saha_test_v5`, 27 taze 1080p kare + 8-cisimli çoklu pist testi — eğitimde HİÇ kullanılmamış):** `v4` modelinin `%26.1` (`6/23`) olan gerçek pist doğru sınıf oranı **`v7` ile `%87.0` (`20/23`, `3.33×` artış)** ve genel FOD yakalama oranı **`23/23` (`%100`)** seviyesine ulaşmış, `4/4` boş pist karesinde **`0` yanlış alarm (`%0`)** korunmuştur. Canlı 8 farklı nesne aynı anda pistteyken (`Pen`, `Bolt`, `BoltWasher`, `Pliers`, `Battery`, `Screwdriver`, `Cutter`, `Rock`) tek tam karede **`8/8` (`%100`)** tespit doğrulanmıştır.
-- **Çift Seviyeli FOD Değerlendirmesi (Gerçek O1 Silikonu, `YOLOX-s-lite v7`):** 31 sınıf tek bir yabancı madde (FOD) kategorisinde birleştirilerek ölçüldüğünde gerçek O1 kartı üzerinde **`fod_ap_50 = 0.9676` (`%96.76`)**, `fod_ap_50_95 = 0.7628` (`v5: 0.7338`) ve `fod_ar_100 = 0.8153` (`v5: 0.7913`) elde edilmiştir.
-- **Doğruluk ve hız kazanımı (`v1` → `v7`):** Gerçek O1 silikonunda 31 sınıflı `mAP@0.5` **`0.6229 → 0.6618` (`+0.0389`)**, `AR@100` **`0.5798 → 0.6150` (`+0.0352`)** ve toplu iş hacmi **`103.2 FPS`** (`15.65 ms` C7x) olarak ölçülmüş; canlı Web FOD Radar'da **CS2 Chams siluet görselleştirme (`Chams / Kutu` geçişi)**, dönüşümlü (`Round-Robin`) `c7x_2` dinamik hedef yakınlaştırma ve diskte kalıcı `bg_ref.npz` arka plan referansı sunulmuştur.
-- **Emülatör–silikon bit eşitliği ve bellek güvenliği:** `edgeai-tidl-tools 11_00_06_00` (`0x20250429`) ile `270/270` düğüm C7x+MMA'ya aktarılmış (`0` CPU fallback, `DDR_SHARED_MEM: 16 alloc / 16 free / 0 open`) ve çevrimdışı `olcum/calistir.py` kurulumu ek PyPI indirmesi gerektirmeden **`2.3 sn`** içinde tamamlanmıştır.
-- **Ayrıntılı Bilimsel Deney, Karışıklık Matrisi, Ablasyon ve Demo Senaryosu:** [docs/DENEY_RAPORU.md](docs/DENEY_RAPORU.md), [docs/DEMO_SENARYOSU.md](docs/DEMO_SENARYOSU.md), [training/run_false_alarm_test.py](training/run_false_alarm_test.py).
+- **31-Sınıf (`0.6465`) vs. 1-Sınıf FOD (`0.9672`) Farkının Dürüst Teknik Açıklaması:** Gerçek O1 silikonunda `v10` modeli yabancı cismin konumunu **`fod_ap_50 = 0.9672` (`%96.72`)**, **`fod_ap_50_95 = 0.7815`** ve **`fod_ar_100 = 0.8380`** ile yakalamaktadır. 31-sınıf makro `mAP@0.5` ile tek-sınıf FOD metriği arasındaki fark, cismin kaçırılmasından değil; FOD-A içindeki görsel olarak birbirine çok benzeyen ince alt sınıfların (`PlasticPart↔PaintChip`, `ClampPart↔Wire`, `LuggagePart↔Pen`, `Nail↔Screw`, `Nut↔Washer`) karışmasından kaynaklanır. Ayrıntılı 31-sınıf dökümü [docs/per_class_ap50_v10.csv](docs/per_class_ap50_v10.csv) ve [docs/confusion_matrix_v10.png](docs/confusion_matrix_v10.png) dosyalarındadır.
+- **Bağımsız Fiziksel Pist Doğrulaması (`saha_test_v5`, 27 taze 1080p kare — eğitimde HİÇ kullanılmamış, MD5/SHA256 = 0 kesişim):** `v4`'te `%26.1` (`6/23`) olan gerçek pist doğru sınıf isabeti **`v10` ile `%91.3` (`21/23`, `3.5×` artış)** ve genel FOD yakalama oranı **`23/23` (`%100`)** seviyesine ulaşmış, `4/4` boş pist karesinde **`0` yanlış alarm (`%0`)** korunmuştur. 5 farklı renk jumper kablo (turuncu, beyaz, yeşil, siyah, mavi) testinde tüm renkler `Wire` (`0.807–0.947`) olarak yakalanmıştır.
+- **Hız, Bellek ve Çevrimdışı Kurulum:** `edgeai-tidl-tools 11_00_06_00` (`0x20250429`) ile `270/270` düğüm C7x+MMA'ya aktarılmış (`0` CPU fallback, `0` DMA sızıntısı), çevrimdışı `olcum/calistir.py` kurulumu ek PyPI indirmesi olmadan **`2.3 sn`** içinde tamamlanmıştır. Canlı Web FOD Radar'da **CS2 Chams siluet görselleştirme (`Chams / Kutu`)**, yakın-cisim koruması (`HATA-22`), dönüşümlü `c7x_2` dinamik hedef yakınlaştırma ve kalıcı `bg_ref.npz` arka plan referansı sunulur.
+- **Ayrıntılı Bilimsel Deney, Karışıklık Matrisi, Ablasyon ve Demo Senaryosu:** [docs/DENEY_RAPORU.md](docs/DENEY_RAPORU.md), [docs/DEMO_SENARYOSU.md](docs/DEMO_SENARYOSU.md), [docs/per_class_ap50_v10.csv](docs/per_class_ap50_v10.csv), [docs/confusion_matrix_v10.png](docs/confusion_matrix_v10.png), [training/training_config_v10.json](training/training_config_v10.json).
 
 ### 2. Gerçek Zamanlı Canlı Kamera Uçtan Uca Akış (`infer.py --camera`, T3 Gemstone O1)
 
@@ -92,6 +91,18 @@ YouTube bağlantısı T3 Gemstone O1 kartı üzerinde canlı pist demosu çekild
 
 Proje bu yarışma için geliştirilmiştir. FOD-A veri setindeki zamansal veri sızıntısı video sekansı ayrıştırmasıyla giderilmiş, `YOLOX-s-lite` modeli küçük FOD nesneleri, sınıf dengesizliği ve siyah pist genellemesi için yeniden yapılandırılmış, `uint8` giriş ve ilk/başlık katmanları 16-bit karma hassasiyetle TI AM67A C7x/MMA hızlandırıcısına derlenmiş; ayrıca iki aşamalı FOD kalıcılık takibi, 3-kanal BGR arka plan kalibrasyonu, 3 katmanlı havacılık tehlike sınıflandırması ve Minimal OS uyumlu gömülü Web FOD Radar arayüzü geliştirilmiştir.
 
+### Geliştirme Kronolojisi (GitHub Zaman Damgalı)
+
+| Tarih (2026) | Referans | Dönüm Noktası |
+|---|---|---|
+| 26 Kas – 7 Ara | `d50d2d8` | Sızıntısız FOD-A ayrıştırma (`leakfree_split.json`) ve ilk `YOLOX-tiny-lite v1` AM67A TIDL derlemesi (`0.6229 mAP@0.5`, `111.7 FPS`) |
+| 8 Ara | `3830c5a` | Sıfır-kopya `PreprocessBuffer`, `UINT8` giriş sarmalayıcı ve Çift C7x+MMA paralel çıkarım |
+| 9 Ara | `179ba15` | Modüler `src/` mimarisi (`camera.py`, `engine.py`, `tracker.py`, `web_radar.py`) ve `self_test.py` |
+| 12 Ara | `7c49c4c` | `YOLOX-s-lite v2` (`0.6661 mAP@0.5`, `0.9665 fod_ap_50`, 2K boş zemin negatifi) ve `BG-REF` kalibrasyonu |
+| 13–14 Ara | `69a9455` / Forum #1068 | Gerçek O1 silikonunda `olcum/calistir.py` tam çevrimdışı doğrulama ve topluluk paylaşımı |
+| 15–16 Ara | `012bafb`, `a42631a`, `90eefc7` | Kanıt Müfettişi Web Radar kokpiti, `OV5647` 10-bit RAW CSI ISP ve `v3`–`v5` fiziksel pist uyarlaması |
+| 17–20 Ara | `2b1bbb5`, `5d4e24b`, `d7762ad` | `v7` → `v10` (24 fiziksel sınıf, çok açılı `Hammer`/`Screw`, 5 renk jumper `Wire`, `%91.3` holdout), CS2 Chams, `HATA-01..HATA-22` ve `104.1 FPS` final O1 doğrulaması |
+
 ## Kullanılan yapay zekâ araçları
 
 Proje geliştirme sürecinde kod denetimi, veri sızıntısı analizi, çıkarım ve takip algoritması tasarımı ile dokümantasyon düzenlemelerinde yapay zekâ kodlama asistanlarından yararlanılmıştır.
@@ -100,8 +111,8 @@ Proje geliştirme sürecinde kod denetimi, veri sızıntısı analizi, çıkarı
 
 - **Takım:** ergene-core
 - **Takım Kaptanı:** TheChefMamii
-- **Üyeler:** TheChefMamii, ervinnasiri-99, erenuzn5810
-- **Danışman:** var
+- **Üyeler:** TheChefMamii, ervinnasiri-99, erenuzn5810, SabriEfeTurhat
+- **Danışman:** burakyalim
 - **Lisans:** Bu repodaki çalışmalar referans repodaki lisans koşullarına tabidir; [LICENSE](LICENSE) dosyasına bakın.
 - **Üçüncü taraf model, veri seti ve kütüphaneler:**
   - YOLOX / edgeai-mmdetection (`yolox_s_lite`, Megvii & Texas Instruments, Apache-2.0 / BSD-3-Clause)
