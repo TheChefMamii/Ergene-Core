@@ -513,13 +513,13 @@ def merge_foveated_detections(full_dets, zoom_dets, crop_rect, orig_wh, conf_thr
             else:
                 union = areas[i] + areas[j] - inter
                 iou_ij = (inter / union) if union > 0.0 else 0.0
-                if iou_ij >= 0.55 or min_ratio >= 0.85:
+                if iou_ij >= 0.62 or (min_ratio >= 0.92 and iou_ij >= 0.45):
                     suppressed[j] = True
     keep = ~suppressed
     return boxes[keep], scores[keep], cids[keep]
 
 
-def suppress_live_overlaps(boxes_xyxy, scores, class_ids, same_iou=0.50, cross_iou=0.48, nest_ratio=0.78):
+def suppress_live_overlaps(boxes_xyxy, scores, class_ids, same_iou=0.50, cross_iou=0.62, nest_ratio=0.78):
     """Collapse duplicate or split sub-part boxes on single/long FOD objects during live inference."""
     if len(boxes_xyxy) <= 1:
         return boxes_xyxy, scores, class_ids
@@ -553,7 +553,7 @@ def suppress_live_overlaps(boxes_xyxy, scores, class_ids, same_iou=0.50, cross_i
             if cids[i] == cids[j]:
                 if iou >= same_iou or (min_ratio >= nest_ratio and iou >= 0.22):
                     suppressed[j] = True
-            elif iou >= cross_iou or (min_ratio >= 0.82 and iou >= 0.25):
+            elif iou >= cross_iou or (min_ratio >= 0.92 and iou >= 0.45):
                 suppressed[j] = True
 
     keep = ~suppressed
