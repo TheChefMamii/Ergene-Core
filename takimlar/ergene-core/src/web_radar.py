@@ -1792,6 +1792,7 @@ class AsyncVideoRecorder:
         self._queue = queue.Queue(maxsize=24)
         self._recording = False
         self._writer = None
+        self._writer_file = None
         self._cur_file = None
         self._start_ts = 0.0
         self._frames = 0
@@ -1834,10 +1835,17 @@ class AsyncVideoRecorder:
         return fname
 
     def submit(self, frame):
-        if not self._recording or self._stopped or frame is None:
+        if self._stopped or frame is None:
+            return
+        with self._lock:
+            if not self._recording:
+                return
+            fname = self._cur_file
+            fps = self._fps
+        if self._queue.full():
             return
         try:
-            self._queue.put_nowait(("FRAME", frame.copy()))
+            self._queue.put_nowait(("FRAME", (frame.copy(), fname, fps)))
         except queue.Full:
             pass
 
@@ -1848,6 +1856,7 @@ class AsyncVideoRecorder:
             except Exception:
                 pass
             self._writer = None
+            self._writer_file = None
             self._prune_old()
 
     def _prune_old(self):
@@ -1877,17 +1886,22 @@ class AsyncVideoRecorder:
                 self._close_writer()
                 continue
             if kind == "FRAME" and payload is not None:
-                if not self._recording:
+                frm, fname, fps = payload
+                if frm is None or not fname:
                     continue
-                if self._writer is None and self.video_dir is not None and self._cur_file:
-                    fh, fw = payload.shape[:2]
-                    fpath = self.video_dir / self._cur_file
+                if self._writer is not None and self._writer_file != fname:
+                    self._close_writer()
+                if self._writer is None and self.video_dir is not None:
+                    fh, fw = frm.shape[:2]
+                    fpath = self.video_dir / fname
                     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                    self._writer = cv2.VideoWriter(str(fpath), fourcc, self._fps, (fw, fh))
+                    self._writer = cv2.VideoWriter(str(fpath), fourcc, fps, (fw, fh))
+                    self._writer_file = fname
                 if self._writer is not None and self._writer.isOpened():
-                    self._writer.write(payload)
+                    self._writer.write(frm)
                     with self._lock:
-                        self._frames += 1
+                        if self._cur_file == fname:
+                            self._frames += 1
         self._close_writer()
 
     def list_videos(self):
@@ -2033,7 +2047,8 @@ class IncidentManager:
     def capture_manual_snapshot(self, frame):
         if self._snap_writer is None or frame is None:
             return None
-        fname = f"manual_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
+        now = time.time()
+        fname = f"manual_{time.strftime('%Y%m%d_%H%M%S', time.localtime(now))}_{int((now % 1.0) * 1000):03d}.jpg"
         fpath = self.snapshot_dir / fname
         snap_url = f"/snapshots/{fname}"
         with self._rec_lock:

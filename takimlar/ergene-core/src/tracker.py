@@ -525,6 +525,9 @@ class StaticBackgroundCalibrator:
         self._static_edge_mask = None
         self._ref_dark25 = None
         self._ref_noise = None
+        self._lut_idx = np.arange(256, dtype=np.float32)
+        self._ae_lut = np.empty((1, 256, 3), dtype=np.uint8)
+        self._ae_lut_gains = None
         self._ref_frames = 0
         self._suppressed_total = 0
         self._last_diff_map = None
@@ -779,16 +782,17 @@ class StaticBackgroundCalibrator:
             ref_max_u8 = self._ref_max_u8
             noise_u8 = self._ref_noise_u8
 
-        # Compensate per-channel global AE / daylight exposure shift via fast C++ LUT on dark-asphalt 25th pct
+        # Compensate per-channel global AE / daylight exposure shift via fast cached C++ LUT on dark-asphalt 25th pct
         if self._ref_dark25 is not None and g_u8.ndim == 3:
-            g_dark = np.percentile(g_u8[::4, ::4], 25, axis=(0, 1))
+            g_dark = np.percentile(g_u8[::8, ::8], 25, axis=(0, 1))
             gains = np.clip(self._ref_dark25 / np.maximum(g_dark, 12.0), 0.78, 1.28)
             if float(np.max(np.abs(gains - 1.0))) > 0.03:
-                lut = np.empty((1, 256, 3), dtype=np.uint8)
-                idx = np.arange(256, dtype=np.float32)
-                for ch in range(3):
-                    lut[0, :, ch] = np.clip(idx * gains[ch], 0, 255).astype(np.uint8)
-                g_u8 = cv2.LUT(g_u8, lut)
+                gains_q = (round(float(gains[0]), 2), round(float(gains[1]), 2), round(float(gains[2]), 2))
+                if self._ae_lut_gains != gains_q:
+                    for ch in range(3):
+                        self._ae_lut[0, :, ch] = np.clip(self._lut_idx * gains_q[ch], 0, 255).astype(np.uint8)
+                    self._ae_lut_gains = gains_q
+                g_u8 = cv2.LUT(g_u8, self._ae_lut)
 
         raw = cv2.max(cv2.subtract(g_u8, ref_max_u8), cv2.subtract(ref_min_u8, g_u8))
         clean3 = cv2.subtract(raw, noise_u8)
@@ -808,12 +812,40 @@ class StaticBackgroundCalibrator:
                 eclean = eclean3
             # Require stronger difference (0.5x weight on 9x9 envelope) strictly along static white runway markings
             half_edge = eclean >> 1
-            clean[self._static_edge_mask] = np.minimum(clean[self._static_edge_mask], half_edge[self._static_edge_mask])
+            np.copyto(clean, cv2.min(clean, half_edge), where=self._static_edge_mask)
 
-        med = int(np.median(clean[::2, ::2]))
+        med = int(np.median(clean[::4, ::4]))
         if 2 < med < 25:
             clean = cv2.subtract(clean, med)
         return clean
+
+    @classmethod
+    def _roi_looks_empty(cls, diff_map, box, orig_wh):
+        """Fast exact check whether pixels inside box match the calibrated empty runway."""
+        if diff_map is None:
+            return False
+        orig_w, orig_h = int(orig_wh[0]), int(orig_wh[1])
+        if orig_w <= 0 or orig_h <= 0:
+            return False
+        sx = cls._REF_W / float(orig_w)
+        sy = cls._REF_H / float(orig_h)
+        rx1 = max(0, min(cls._REF_W - 1, int(box[0] * sx)))
+        ry1 = max(0, min(cls._REF_H - 1, int(box[1] * sy)))
+        rx2 = max(rx1 + 1, min(cls._REF_W, int(math.ceil(box[2] * sx))))
+        ry2 = max(ry1 + 1, min(cls._REF_H, int(math.ceil(box[3] * sy))))
+        roi = diff_map[ry1:ry2, rx1:rx2]
+        if roi.size == 0:
+            return False
+        max_v = float(roi.max())
+        if max_v < 14.0:
+            return True
+        p97 = float(np.percentile(roi, 97))
+        if p97 >= 14.0:
+            return False
+        if max_v < 30.0:
+            return True
+        frac12 = float(np.mean(roi >= 12))
+        return frac12 < 0.035
 
     def region_looks_empty(self, box, orig_wh, diff_thresh=8.5):
         """Returns True if pixels inside box match the calibrated empty runway (e.g. object was picked up)."""
@@ -822,22 +854,7 @@ class StaticBackgroundCalibrator:
             has_ref = self._ref_gray is not None and self._finalized
         if not has_ref or diff_map is None:
             return False
-        orig_w, orig_h = int(orig_wh[0]), int(orig_wh[1])
-        if orig_w <= 0 or orig_h <= 0:
-            return False
-        sx = self._REF_W / float(orig_w)
-        sy = self._REF_H / float(orig_h)
-        rx1 = max(0, min(self._REF_W - 1, int(box[0] * sx)))
-        ry1 = max(0, min(self._REF_H - 1, int(box[1] * sy)))
-        rx2 = max(rx1 + 1, min(self._REF_W, int(math.ceil(box[2] * sx))))
-        ry2 = max(ry1 + 1, min(self._REF_H, int(math.ceil(box[3] * sy))))
-        roi = diff_map[ry1:ry2, rx1:rx2]
-        if roi.size == 0:
-            return False
-        max_v = float(roi.max())
-        p97 = float(np.percentile(roi, 97))
-        frac12 = float(np.mean(roi >= 12))
-        return p97 < 14.0 and (max_v < 30.0 or frac12 < 0.035)
+        return self._roi_looks_empty(diff_map, box, orig_wh)
 
     def _extract_change_boxes(self, diff_map, orig_wh, diff_thresh=8.5, min_area_ratio=0.00010, max_area_ratio=0.22):
         if cv2 is None or diff_map is None:
@@ -933,8 +950,6 @@ class StaticBackgroundCalibrator:
             if len(boxes) == 0:
                 return boxes, scores, class_ids, 0, change_boxes
 
-            sx = self._REF_W / float(max(1, orig_w))
-            sy = self._REF_H / float(max(1, orig_h))
             keep = []
             suppressed = 0
             for idx, (box, sc) in enumerate(zip(boxes, scores)):
@@ -945,20 +960,8 @@ class StaticBackgroundCalibrator:
                     and s <= (m["max_score"] + self.score_margin)
                     for m in self.masks
                 )
-                is_pixel_static = False
-                if (not is_mask_ghost) and diff_map is not None:
-                    rx1 = max(0, min(self._REF_W - 1, int(b[0] * sx)))
-                    ry1 = max(0, min(self._REF_H - 1, int(b[1] * sy)))
-                    rx2 = max(rx1 + 1, min(self._REF_W, int(math.ceil(b[2] * sx))))
-                    ry2 = max(ry1 + 1, min(self._REF_H, int(math.ceil(b[3] * sy))))
-                    roi = diff_map[ry1:ry2, rx1:rx2]
-                    if roi.size > 0:
-                        max_v = float(roi.max())
-                        p97 = float(np.percentile(roi, 97))
-                        frac12 = float(np.mean(roi >= 12))
-                        # If pixels inside the box still match the calibrated empty runway, suppress stripe/bg hallucinations
-                        if p97 < 14.0 and (max_v < 30.0 or frac12 < 0.035):
-                            is_pixel_static = True
+                # If pixels inside the box still match the calibrated empty runway, suppress stripe/bg hallucinations
+                is_pixel_static = (not is_mask_ghost) and self._roi_looks_empty(diff_map, b, (orig_w, orig_h))
                 if is_mask_ghost or is_pixel_static:
                     suppressed += 1
                 else:

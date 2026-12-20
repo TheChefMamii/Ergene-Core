@@ -305,8 +305,8 @@ def render_chams_overlay(
             roi, (bx1, by1, bx2, by2), orig_wh, bg_diff_map=bg_diff_map
         )
         if chams_cache is not None and cache_key is not None and cnts and mask is not None:
-            if len(chams_cache) > 36:
-                chams_cache.clear()
+            while len(chams_cache) >= 36:
+                chams_cache.pop(next(iter(chams_cache)), None)
             chams_cache[cache_key] = (cnts, mask, mrect)
 
     lx_anchor = x1
@@ -952,7 +952,13 @@ def run_camera_demo(
                 confirmed = tracker.update(
                     boxes, scores, class_ids, now=now_mono, frame_wh=orig_wh, imu_shaking=imu_shaking, empty_checker=empty_cb
                 )
-                runtime_cfg["latest_raw_frame"] = frame.copy() if (cur_align_grid or web_server is not None) else None
+                if cur_align_grid:
+                    runtime_cfg["latest_raw_frame"] = frame.copy()
+                elif web_server is not None:
+                    if runtime_cfg["latest_raw_frame"] is None or (frame_idx % 10) == 1:
+                        runtime_cfg["latest_raw_frame"] = frame.copy()
+                else:
+                    runtime_cfg["latest_raw_frame"] = None
                 auto_b = [cb for cb, _ in stable_changes] if stable_changes else [trk["box"] for trk in confirmed]
                 runtime_cfg["latest_auto_boxes"] = auto_b
             # Prioritize unclassified / unboxed change blobs first so c7x_2 round-robin zoom inspects them rapidly

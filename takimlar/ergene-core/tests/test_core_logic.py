@@ -134,6 +134,19 @@ class TestStaticBackgroundPersistence(unittest.TestCase):
             res_off = ft.update([], [], [], now=3.2 + k * 0.1, frame_wh=(640, 360), empty_checker=lambda b: cal.region_looks_empty(b, (640, 360)))
         self.assertEqual(len(res_off), 0)
 
+    def test_roi_looks_empty_fast_path_and_edges(self):
+        """_roi_looks_empty hizli yolu (max<14), tek piksel gürültüsü ve gercek cisim ayrimini dogrular."""
+        quiet = np.full((180, 320), 6, dtype=np.uint8)
+        self.assertTrue(trk_mod.StaticBackgroundCalibrator._roi_looks_empty(quiet, [10, 10, 100, 100], (320, 180)))
+
+        noisy = np.full((180, 320), 4, dtype=np.uint8)
+        noisy[20, 20] = 24
+        self.assertTrue(trk_mod.StaticBackgroundCalibrator._roi_looks_empty(noisy, [10, 10, 100, 100], (320, 180)))
+
+        obj = np.full((180, 320), 4, dtype=np.uint8)
+        obj[30:55, 30:55] = 48
+        self.assertFalse(trk_mod.StaticBackgroundCalibrator._roi_looks_empty(obj, [10, 10, 100, 100], (320, 180)))
+
 
 class TestChamsOverlay(unittest.TestCase):
     def test_chams_overlay_renders_clean_silhouette(self):
@@ -176,6 +189,22 @@ class TestIncidentManager(unittest.TestCase):
                 for ev in events:
                     if ev["snapshot_url"] is not None:
                         self.assertIn(ev["snapshot_url"], disk_files)
+            finally:
+                if mgr._snap_writer is not None:
+                    mgr._snap_writer.stop()
+
+    def test_manual_snapshot_millisecond_uniqueness(self):
+        """Ayni saniyede iki manuel snapshot ust uste yazilmamali."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = web_radar.IncidentManager(snapshot_dir=tmp, max_events=5, max_snapshots=5)
+            frame = np.zeros((120, 160, 3), dtype=np.uint8)
+            try:
+                u1 = mgr.capture_manual_snapshot(frame)
+                time.sleep(0.015)
+                u2 = mgr.capture_manual_snapshot(frame)
+                self.assertIsNotNone(u1)
+                self.assertIsNotNone(u2)
+                self.assertNotEqual(u1, u2)
             finally:
                 if mgr._snap_writer is not None:
                     mgr._snap_writer.stop()
@@ -357,6 +386,13 @@ class TestHatalarRegressions(unittest.TestCase):
         k1 = list(cache.keys())
         inf_mod.render_chams_overlay(frame.copy(), trk, "Bolt", "CRITICAL", "B2", (640, 360), chams_cache=cache, frame_idx=15)
         self.assertGreater(len(cache), len(k1))
+
+        # Bounded FIFO eviction avoids full-cache wipe spikes on ARM CPU
+        full_cache = {(i,): ([], None, (0, 0, 1, 1)) for i in range(36)}
+        inf_mod.render_chams_overlay(frame.copy(), trk, "Bolt", "CRITICAL", "B2", (640, 360), chams_cache=full_cache, frame_idx=30)
+        self.assertLessEqual(len(full_cache), 36)
+        self.assertNotIn((0,), full_cache)
+        self.assertIn((35,), full_cache)
 
 
 if __name__ == "__main__":
