@@ -85,7 +85,9 @@ Canlı kamera modunda fiziksel kamera hız sınırı (`25–30 FPS`), kamera ç�
 
 ## Demo videosu
 
-YouTube bağlantısı T3 Gemstone O1 kartı üzerinde canlı pist demosu çekildikten sonra eklenecektir (30–90 saniye, kesintisiz ve kurgusuz çekim).
+- **Canlı T3 Gemstone O1 Pist Demosu (87 sn, kesintisiz):** https://youtube.com/shorts/splOO3g4Qqk
+
+Video doğrudan T3 Gemstone O1 kartı üzerinde harici bilgisayar/bulut bağlantısı olmadan çalışan çift C7x + dinamik yakınlaştırma çıkarımını, pist arka plan kalibrasyonunu, çoklu FOD (çekiç, vida, yan keski, maket bıçağı) risk sınıflandırmasını, Chams/kutu görünüm geçişini, dahili ICM-20948 IMU titreşim korumasını ve temizlenen pistte otomatik alarm kapanışını göstermektedir.
 
 ## Bu yarışmadaki katkı
 
