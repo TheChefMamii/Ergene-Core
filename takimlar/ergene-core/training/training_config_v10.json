@@ -1,0 +1,68 @@
+{
+  "model_version": "YOLOX-s-lite v10",
+  "architecture": "edgeai-mmdetection yolox_s_lite (416x416, uint8 input Cast wrapper)",
+  "license": "Apache-2.0 / BSD-3-Clause",
+  "num_classes": 31,
+  "parent_checkpoint": "v9_epoch_4 (trained from v7_epoch_10 -> v3_epoch_25 FOD-A)",
+  "fine_tune_epochs": 3,
+  "selected_checkpoint": "epoch_3 (ExpMomentumEMA, momentum=0.003)",
+  "optimizer": {
+    "type": "SGD",
+    "base_lr": 0.0003,
+    "momentum": 0.9,
+    "weight_decay": 0.0005,
+    "nesterov": true
+  },
+  "batch_size": 64,
+  "loss_cls_weight": 1.5,
+  "num_last_epochs_no_mosaic": 2,
+  "val_metrics_epoch_3": {
+    "coco_mAP_50_95": 0.509,
+    "coco_mAP_50": 0.618,
+    "coco_mAP_75": 0.577,
+    "coco_AR_100": 0.578,
+    "coco_AR_s": 0.26
+  },
+  "dataset_composition": {
+    "total_train_entries": 24635,
+    "foda_base_entries": 21005,
+    "empty_negative_entries": 2000,
+    "physical_saha_v5_entries": 474,
+    "physical_v9_multi_angle_entries": 1030,
+    "physical_v10_jumper_entries": 126,
+    "physical_share_pct": 6.62
+  },
+  "tidl_compilation": {
+    "tools_version": "11_00_06_00",
+    "c7x_firmware_version": "11_00_00_00",
+    "header_signature": "0x20250429",
+    "calibration_frames": 35,
+    "calibration_iterations": 15,
+    "accuracy_level": 1,
+    "mixed_precision_16bit_layers": [
+      "1",
+      "165",
+      "166",
+      "164",
+      "179",
+      "180",
+      "178",
+      "192",
+      "193",
+      "191"
+    ],
+    "offloaded_c7x_nodes": 270,
+    "cpu_fallback_nodes": 0
+  },
+  "zero_leakage_verification": {
+    "unique_train_files_hashed": 23141,
+    "test_seti_count": 300,
+    "saha_test_v5_count": 27,
+    "train_vs_test_seti_name_overlap": 0,
+    "train_vs_test_seti_md5_overlap": 0,
+    "train_vs_test_seti_sha256_overlap": 0,
+    "train_vs_holdout_name_overlap": 0,
+    "train_vs_holdout_md5_overlap": 0,
+    "train_vs_holdout_sha256_overlap": 0
+  }
+}
