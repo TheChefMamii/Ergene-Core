@@ -1132,14 +1132,14 @@ def run_camera_demo(
                 writer = cv2.VideoWriter(str(save_video), fourcc, fps_out, (fw, fh))
 
             if writer is not None:
-                writer.write(frame)
+                writer.write(vis_frame)
 
             if display:
                 if display_infer_exec is not None:
-                    pending_display_frame = frame
+                    pending_display_frame = vis_frame
                 else:
                     try:
-                        cv2.imshow("ErgeneCore FOD Edge AI", frame)
+                        cv2.imshow("ErgeneCore FOD Edge AI", vis_frame)
                         if (cv2.waitKey(1) & 0xFF) == ord("q"):
                             break
                     except cv2.error:

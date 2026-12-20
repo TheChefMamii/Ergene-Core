@@ -897,32 +897,51 @@ def run_benchmark(
             for idx, img_file in enumerate(image_files):
                 raw_q.put((idx, img_file))
 
-            ready_q = queue.Queue(maxsize=16)
+            ready_q_max = 16
+            ready_q = queue.Queue(maxsize=ready_q_max)
             abort_err = []
             abort_flag = threading.Event()
             num_producers = 2
             producers_left = [num_producers]
             prod_lock = threading.Lock()
+            buf_pool = queue.Queue()
+            for _ in range(ready_q_max + num_producers + len(sessions)):
+                buf_pool.put(PreprocessBuffer(target_hw))
 
             def producer_loop():
-                prod_buf = PreprocessBuffer(target_hw)
                 try:
                     while not abort_flag.is_set():
                         try:
                             idx, img_file = raw_q.get_nowait()
                         except queue.Empty:
                             break
-                        tp0 = time.perf_counter()
-                        item = prepare_frame(
-                            img_file, target_hw, layout, dtype, enhance_lowlight, scratch_canvas=prod_buf, copy_output=True
-                        )
-                        prep_ms = (time.perf_counter() - tp0) * 1000.0
+                        prod_buf = None
                         while not abort_flag.is_set():
                             try:
-                                ready_q.put((idx, item, prep_ms), timeout=0.1)
+                                prod_buf = buf_pool.get(timeout=0.1)
+                                break
+                            except queue.Empty:
+                                continue
+                        if prod_buf is None:
+                            break
+                        tp0 = time.perf_counter()
+                        item = prepare_frame(
+                            img_file, target_hw, layout, dtype, enhance_lowlight, scratch_canvas=prod_buf, copy_output=False
+                        )
+                        prep_ms = (time.perf_counter() - tp0) * 1000.0
+                        if item is None:
+                            buf_pool.put(prod_buf)
+                            continue
+                        queued = False
+                        while not abort_flag.is_set():
+                            try:
+                                ready_q.put((idx, item, prep_ms, prod_buf), timeout=0.1)
+                                queued = True
                                 break
                             except queue.Full:
                                 continue
+                        if not queued:
+                            buf_pool.put(prod_buf)
                 except Exception as exc:
                     abort_err.append(exc)
                     abort_flag.set()
@@ -939,7 +958,9 @@ def run_benchmark(
                                 except queue.Full:
                                     if abort_flag.is_set():
                                         try:
-                                            ready_q.get_nowait()
+                                            drained = ready_q.get_nowait()
+                                            if drained is not None and drained[3] is not None:
+                                                buf_pool.put(drained[3])
                                         except queue.Empty:
                                             pass
 
@@ -956,13 +977,19 @@ def run_benchmark(
                             continue
                         if work is None:
                             break
-                        idx, item, prep_ms = work
+                        idx, item, prep_ms, prod_buf = work
                         if item is None:
+                            if prod_buf is not None:
+                                buf_pool.put(prod_buf)
                             continue
-                        img_file, orig_wh, input_data, scale = item
-                        t0 = time.perf_counter()
-                        outputs = sess.run(out_names, {in_name: input_data})
-                        infer_ms = (time.perf_counter() - t0) * 1000.0
+                        try:
+                            img_file, orig_wh, input_data, scale = item
+                            t0 = time.perf_counter()
+                            outputs = sess.run(out_names, {in_name: input_data})
+                            infer_ms = (time.perf_counter() - t0) * 1000.0
+                        finally:
+                            if prod_buf is not None:
+                                buf_pool.put(prod_buf)
                         c7x_ms = extract_ti_c7x_ms(sess) if (is_tidl and (local_cnt % 5) == 0) else None
                         local_cnt += 1
                         td0 = time.perf_counter()

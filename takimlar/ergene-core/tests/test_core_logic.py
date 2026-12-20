@@ -234,6 +234,27 @@ class TestCameraISPController(unittest.TestCase):
         out2 = isp_csi.apply_to_frame(frame, is_raw_csi=False)
         self.assertTrue(np.array_equal(out2, frame))
 
+    def test_non_csi_presets_scaled_without_raw_washout(self):
+        """Non-CSI (USB/video) kaynaklarda tum profiller RAW OV5647 gamma/vibrance degerlerini dogrudan uygulamamali."""
+        import camera as cam_mod
+
+        isp = cam_mod.CameraISPController(config_path=None, is_raw_csi=False)
+        siyah = isp.apply_preset("siyah_pist")
+        self.assertAlmostEqual(siyah["settings"]["gamma"], 1.0, places=2)
+        self.assertAlmostEqual(siyah["settings"]["vibrance"], 1.0, places=2)
+
+        dusuk = isp.apply_preset("dusuk_isik")
+        self.assertGreater(dusuk["settings"]["gamma"], 0.75)
+        self.assertLess(dusuk["settings"]["vibrance"], 1.15)
+
+        yuksek = isp.apply_preset("yuksek_kontrast")
+        self.assertGreater(yuksek["settings"]["gamma"], 0.85)
+        self.assertLess(yuksek["settings"]["vibrance"], 1.25)
+
+        dogal = isp.apply_preset("dogal")
+        self.assertGreater(dogal["settings"]["gamma"], 1.0)
+        self.assertLess(dogal["settings"]["vibrance"], 1.0)
+
 
 class TestHatalarRegressions(unittest.TestCase):
     def test_concurrent_clear_and_status_snapshot_no_typeerror(self):

@@ -283,9 +283,13 @@ class CameraISPController:
         if preset is None:
             return None
         patch = {k: v for k, v in preset.items() if k in CAMERA_ISP_DEFAULTS}
-        if not self._is_raw_csi and preset_name == "siyah_pist":
-            patch["gamma"] = CAMERA_ISP_UVC_DEFAULTS["gamma"]
-            patch["vibrance"] = CAMERA_ISP_UVC_DEFAULTS["vibrance"]
+        if not self._is_raw_csi:
+            base_g = float(CAMERA_ISP_DEFAULTS["gamma"])
+            base_v = float(CAMERA_ISP_DEFAULTS["vibrance"])
+            if "gamma" in patch:
+                patch["gamma"] = float(patch["gamma"]) / base_g
+            if "vibrance" in patch:
+                patch["vibrance"] = float(patch["vibrance"]) / base_v
         return self.update(patch, persist=persist)
 
     def reset(self, persist=True):
