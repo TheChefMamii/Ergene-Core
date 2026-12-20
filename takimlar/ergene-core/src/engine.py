@@ -513,7 +513,8 @@ def merge_foveated_detections(full_dets, zoom_dets, crop_rect, orig_wh, conf_thr
             else:
                 union = areas[i] + areas[j] - inter
                 iou_ij = (inter / union) if union > 0.0 else 0.0
-                if iou_ij >= 0.62 or (min_ratio >= 0.92 and iou_ij >= 0.45):
+                area_ratio = max(areas[i], areas[j]) / max(1.0, min(areas[i], areas[j]))
+                if iou_ij >= 0.62 or (min_ratio >= 0.92 and iou_ij >= 0.45 and area_ratio < 2.2):
                     suppressed[j] = True
     keep = ~suppressed
     return boxes[keep], scores[keep], cids[keep]
@@ -553,11 +554,64 @@ def suppress_live_overlaps(boxes_xyxy, scores, class_ids, same_iou=0.50, cross_i
             if cids[i] == cids[j]:
                 if iou >= same_iou or (min_ratio >= nest_ratio and iou >= 0.22):
                     suppressed[j] = True
-            elif iou >= cross_iou or (min_ratio >= 0.92 and iou >= 0.45):
-                suppressed[j] = True
+            else:
+                area_ratio = max(areas[i], areas[j]) / max(1.0, min(areas[i], areas[j]))
+                if iou >= cross_iou or (min_ratio >= 0.92 and iou >= 0.45 and area_ratio < 2.2):
+                    suppressed[j] = True
 
     keep = ~suppressed
     return boxes[keep], sc[keep], cids[keep]
+
+
+def is_probable_hand_roi(frame_bgr, box_xyxy, min_area_ratio=0.045, min_skin_ratio=0.38, border_margin=8):
+    """Conservative live-only guard detecting a large border-touching human hand/arm ROI (YCrCb skin fraction)."""
+    if frame_bgr is None or frame_bgr.size == 0 or frame_bgr.ndim != 3:
+        return False
+    fh, fw = frame_bgr.shape[:2]
+    frame_area = float(max(1, fh * fw))
+    x1 = max(0, min(fw - 1, int(box_xyxy[0])))
+    y1 = max(0, min(fh - 1, int(box_xyxy[1])))
+    x2 = max(x1 + 1, min(fw, int(box_xyxy[2])))
+    y2 = max(y1 + 1, min(fh, int(box_xyxy[3])))
+    bw = x2 - x1
+    bh = y2 - y1
+    if (float(bw * bh) / frame_area) < float(min_area_ratio):
+        return False
+    touches_border = (x1 <= border_margin) or (y1 <= border_margin) or (x2 >= fw - border_margin) or (y2 >= fh - border_margin)
+    if not touches_border:
+        return False
+    roi = frame_bgr[y1:y2, x1:x2]
+    scale = min(1.0, 64.0 / float(max(bw, bh)))
+    if scale < 1.0:
+        roi = cv2.resize(roi, (max(8, int(round(bw * scale))), max(8, int(round(bh * scale)))), interpolation=cv2.INTER_AREA)
+    ycrcb = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
+    y_ch, cr_ch, cb_ch = ycrcb[:, :, 0], ycrcb[:, :, 1], ycrcb[:, :, 2]
+    # Human skin occupies a tight YCrCb cluster; exclude very dark shadows and over-exposed glares
+    skin = (y_ch >= 35) & (y_ch <= 245) & (cr_ch >= 133) & (cr_ch <= 173) & (cb_ch >= 77) & (cb_ch <= 127)
+    return float(np.mean(skin)) >= float(min_skin_ratio)
+
+
+def filter_hand_transient_boxes(frame_bgr, boxes_xyxy, scores, class_ids, min_area_ratio=0.045, min_skin_ratio=0.38):
+    """Separates probable border-touching hand/arm detections so they never suppress or overwrite real FODs."""
+    if len(boxes_xyxy) == 0 or frame_bgr is None or frame_bgr.size == 0:
+        return boxes_xyxy, scores, class_ids, []
+    keep_idx = []
+    hand_boxes = []
+    for idx, box in enumerate(boxes_xyxy):
+        if is_probable_hand_roi(frame_bgr, box, min_area_ratio=min_area_ratio, min_skin_ratio=min_skin_ratio):
+            hand_boxes.append(np.asarray(box, dtype=np.float32))
+        else:
+            keep_idx.append(idx)
+    if not hand_boxes:
+        return boxes_xyxy, scores, class_ids, []
+    if not keep_idx:
+        return (
+            np.empty((0, 4), dtype=np.float32),
+            np.empty((0,), dtype=np.float32),
+            np.empty((0,), dtype=np.int64),
+            hand_boxes,
+        )
+    return boxes_xyxy[keep_idx], scores[keep_idx], class_ids[keep_idx], hand_boxes
 
 
 def configure_runtime_threads(tidl_active):

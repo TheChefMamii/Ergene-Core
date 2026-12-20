@@ -88,6 +88,8 @@ from engine import (
     evaluate_coco_map_numpy,
     extract_ti_c7x_ms,
     fast_nms,
+    filter_hand_transient_boxes,
+    is_probable_hand_roi,
     load_classes,
     merge_foveated_detections,
     parse_input_spec,
@@ -188,8 +190,43 @@ def _build_chams_luts():
 _CHAMS_LUTS = _build_chams_luts()
 
 
+def _select_primary_chams_contours(contours, sw, sh):
+    """Selects a single centered object silhouette so multiple stray Chams never form inside one box."""
+    if not contours:
+        return []
+    cx_roi = 0.5 * float(sw)
+    cy_roi = 0.5 * float(sh)
+    max_dist = max(1.0, math.hypot(cx_roi, cy_roi))
+    scored = []
+    for c in contours:
+        area = float(cv2.contourArea(c))
+        if area < 8.0:
+            continue
+        bx, by, bw, bh = cv2.boundingRect(c)
+        ccx = bx + 0.5 * bw
+        ccy = by + 0.5 * bh
+        dist = math.hypot(ccx - cx_roi, ccy - cy_roi)
+        center_w = max(0.0, 1.0 - dist / max_dist)
+        score = area * (0.35 + 0.65 * center_w)
+        scored.append((score, area, (bx, by, bx + bw, by + bh), c))
+    if not scored:
+        return []
+    scored.sort(key=lambda item: item[0], reverse=True)
+    _, p_area, (px1, py1, px2, py2), p_cnt = scored[0]
+    chosen = [p_cnt]
+    # Keep a nearby glare-split fragment only if nearly touching the primary silhouette (<= 3 px gap)
+    for _, area, (bx1, by1, bx2, by2), cnt in scored[1:]:
+        if area < p_area * 0.25:
+            continue
+        gap_x = max(0, max(px1 - bx2, bx1 - px2))
+        gap_y = max(0, max(py1 - by2, by1 - py2))
+        if gap_x <= 3 and gap_y <= 3:
+            chosen.append(cnt)
+    return chosen
+
+
 def _extract_chams_contours(roi_bgr, box_orig_xyxy, orig_wh, bg_diff_map=None):
-    """Extracts smooth, hole-free object silhouette contours inside a FOD ROI (<2ms on ARM CPU)."""
+    """Extracts a single smooth, hole-free object silhouette inside a FOD ROI (<2ms on ARM CPU)."""
     rh, rw = roi_bgr.shape[:2]
     if rh < 6 or rw < 6:
         return [], None, (0, 0, rw, rh)
@@ -213,8 +250,11 @@ def _extract_chams_contours(roi_bgr, box_orig_xyxy, orig_wh, bg_diff_map=None):
         if d_roi.size > 0:
             d_up = cv2.resize(d_roi, (sw, sh), interpolation=cv2.INTER_LINEAR)
             d_up = cv2.GaussianBlur(d_up, (3, 3), 0)
-            m_bg = (d_up >= 8.0).astype(np.uint8) * 255
-            if float(np.count_nonzero(m_bg)) / float(sw * sh) >= 0.025:
+            peak98 = float(np.percentile(d_up, 98))
+            bg_thr = max(12.0, min(28.0, peak98 * 0.28))
+            m_bg = (d_up >= bg_thr).astype(np.uint8) * 255
+            cov = float(np.count_nonzero(m_bg)) / float(sw * sh)
+            if 0.025 <= cov <= 0.85:
                 mask = m_bg
 
     if mask is None:
@@ -245,31 +285,24 @@ def _extract_chams_contours(roi_bgr, box_orig_xyxy, orig_wh, bg_diff_map=None):
     mask = cv2.GaussianBlur(mask, (3, 3) if is_thin else (5, 5), 0)
     mask = (mask >= (95 if is_thin else 110)).astype(np.uint8) * 255
 
+    # Reject full-box noise floods that would paint an ugly glowing rectangle
+    if float(np.count_nonzero(mask)) / float(sw * sh) > 0.90:
+        return [], None, (0, 0, rw, rh)
+
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
+    primary_cnts = _select_primary_chams_contours(contours, sw, sh)
+    if not primary_cnts:
         return [], None, (0, 0, rw, rh)
-    areas = [float(cv2.contourArea(c)) for c in contours]
-    max_a = max(areas)
-    if max_a < 8.0:
-        return [], None, (0, 0, rw, rh)
-    # On large diagonal ROIs (e.g. Hammer), keep only the primary connected object so nearby FODs aren't painted over
-    if (rw * rh) >= (120 * 120) and len(contours) > 1:
-        best_i = int(np.argmax(areas))
-        contours = [contours[best_i]]
-        areas = [areas[best_i]]
-    min_keep = max(8.0, max_a * 0.12)
+
     sx_up = float(rw) / float(sw)
     sy_up = float(rh) / float(sh)
     keep_cnts = []
-    for c, a in zip(contours, areas):
-        if a >= min_keep:
-            eps = 0.008 * cv2.arcLength(c, True)
-            poly = cv2.approxPolyDP(c, eps, True).astype(np.float32)
-            poly[:, 0, 0] = np.clip(np.round(poly[:, 0, 0] * sx_up), 0, rw - 1)
-            poly[:, 0, 1] = np.clip(np.round(poly[:, 0, 1] * sy_up), 0, rh - 1)
-            keep_cnts.append(poly.astype(np.int32))
-    if not keep_cnts:
-        return [], None, (0, 0, rw, rh)
+    for c in primary_cnts:
+        eps = 0.008 * cv2.arcLength(c, True)
+        poly = cv2.approxPolyDP(c, eps, True).astype(np.float32)
+        poly[:, 0, 0] = np.clip(np.round(poly[:, 0, 0] * sx_up), 0, rw - 1)
+        poly[:, 0, 1] = np.clip(np.round(poly[:, 0, 1] * sy_up), 0, rh - 1)
+        keep_cnts.append(poly.astype(np.int32))
     clean_mask = np.zeros((rh, rw), dtype=np.uint8)
     cv2.drawContours(clean_mask, keep_cnts, -1, 255, cv2.FILLED)
     mx, my, mw, mh = cv2.boundingRect(np.vstack(keep_cnts))
@@ -277,9 +310,9 @@ def _extract_chams_contours(roi_bgr, box_orig_xyxy, orig_wh, bg_diff_map=None):
 
 
 def render_chams_overlay(
-    frame, trk, cname, tier, sec_code, orig_wh, bg_diff_map=None, box_scale=1.0, chams_cache=None, frame_idx=0
+    frame, trk, cname, tier, sec_code, orig_wh, bg_diff_map=None, box_scale=1.0, chams_cache=None, frame_idx=0, is_occluded=False
 ):
-    """Paints CS2-style illuminated metallic Chams silhouette via zero-float NEON LUT + crisp rim + pill label."""
+    """Paints a single stable CS2-style metallic Chams silhouette with track-anchored anti-flicker caching."""
     fh, fw = frame.shape[:2]
     bx1, by1, bx2, by2 = [float(v) for v in trk["box"]]
     x1 = max(0, min(fw - 1, int(round(bx1 * box_scale))))
@@ -291,23 +324,71 @@ def render_chams_overlay(
     fill_col, rim_col = _chams_palette(tier)
     lut = _CHAMS_LUTS.get(tier, _CHAMS_LUTS["MODERATE"])
 
-    cache_key = None
+    tid = int(trk.get("track_id", 0))
+    has_bg = bg_diff_map is not None
+    cur_box = (x1, y1, x2, y2)
     cnts = mask = mrect = None
-    if chams_cache is not None:
-        tid = int(trk.get("track_id", 0))
-        if tid > 0:
-            cache_key = (tid, cname, x1 // 6, y1 // 6, x2 // 6, y2 // 6, rw, rh, bg_diff_map is not None, int(frame_idx) // 15)
-            cached = chams_cache.get(cache_key)
-            if cached is not None:
-                cnts, mask, mrect = cached
-    if cnts is None:
-        cnts, mask, mrect = _extract_chams_contours(
-            roi, (bx1, by1, bx2, by2), orig_wh, bg_diff_map=bg_diff_map
-        )
-        if chams_cache is not None and cache_key is not None and cnts and mask is not None:
-            while len(chams_cache) >= 36:
-                chams_cache.pop(next(iter(chams_cache)), None)
-            chams_cache[cache_key] = (cnts, mask, mrect)
+    entry = chams_cache.get(tid) if (chams_cache is not None and tid > 0) else None
+    need_refresh = entry is None
+    if isinstance(entry, dict):
+        px1, py1, px2, py2 = entry["box"]
+        box_in_bounds = (0 <= px1 < px2 <= fw) and (0 <= py1 < py2 <= fh)
+        pw = max(1, px2 - px1)
+        ph = max(1, py2 - py1)
+        moved = max(abs(x1 - px1), abs(y1 - py1), abs(x2 - px2), abs(y2 - py2)) >= 8
+        resized = (abs(rw - pw) / float(pw) >= 0.10) or (abs(rh - ph) / float(ph) >= 0.10)
+        stale = (int(frame_idx) - int(entry["frame_idx"])) >= 24
+        changed_meta = (entry["cname"] != cname) or (entry["has_bg"] != has_bg)
+        need_refresh = (not box_in_bounds) or ((not is_occluded) and (moved or resized or stale or changed_meta))
+        if not need_refresh:
+            cnts, mask, mrect = entry["cnts"], entry["mask"], entry["mrect"]
+            # Anchor drawing to the cached pixel rectangle so 1-7px box jitter causes zero wobble or recompute
+            x1, y1, x2, y2 = px1, py1, px2, py2
+            roi = frame[y1:y2, x1:x2]
+            rh, rw = roi.shape[:2]
+    elif entry is not None:
+        entry = None
+        need_refresh = True
+
+    if need_refresh or cnts is None:
+        if is_occluded and isinstance(entry, dict) and (0 <= entry["box"][0] < entry["box"][2] <= fw) and (0 <= entry["box"][1] < entry["box"][3] <= fh):
+            cnts, mask, mrect = entry["cnts"], entry["mask"], entry["mrect"]
+            x1, y1, x2, y2 = entry["box"]
+            roi = frame[y1:y2, x1:x2]
+            rh, rw = roi.shape[:2]
+        else:
+            new_cnts, new_mask, new_mrect = _extract_chams_contours(
+                roi, (bx1, by1, bx2, by2), orig_wh, bg_diff_map=bg_diff_map
+            )
+            use_prev = False
+            if isinstance(entry, dict) and (0 <= entry["box"][0] < entry["box"][2] <= fw) and (0 <= entry["box"][1] < entry["box"][3] <= fh):
+                prev_area = max(1.0, float(entry["area"]))
+                new_area = float(np.count_nonzero(new_mask)) if new_mask is not None else 0.0
+                wild_jump = (not new_cnts) or (new_area > prev_area * 1.90) or (new_area < prev_area * 0.35)
+                if wild_jump and entry.get("bad_streak", 0) < 2 and entry["cname"] == cname:
+                    entry["bad_streak"] = entry.get("bad_streak", 0) + 1
+                    cnts, mask, mrect = entry["cnts"], entry["mask"], entry["mrect"]
+                    x1, y1, x2, y2 = entry["box"]
+                    roi = frame[y1:y2, x1:x2]
+                    rh, rw = roi.shape[:2]
+                    use_prev = True
+            if not use_prev:
+                cnts, mask, mrect = new_cnts, new_mask, new_mrect
+                if chams_cache is not None and tid > 0 and cnts and mask is not None:
+                    if tid not in chams_cache:
+                        while len(chams_cache) >= 36:
+                            chams_cache.pop(next(iter(chams_cache)), None)
+                    chams_cache[tid] = {
+                        "cnts": cnts,
+                        "mask": mask,
+                        "mrect": mrect,
+                        "area": int(np.count_nonzero(mask)),
+                        "box": cur_box,
+                        "frame_idx": int(frame_idx),
+                        "cname": cname,
+                        "has_bg": has_bg,
+                        "bad_streak": 0,
+                    }
 
     lx_anchor = x1
     ly_anchor = y1
@@ -327,7 +408,7 @@ def render_chams_overlay(
     else:
         overlay = roi.copy()
         overlay[:] = fill_col
-        cv2.addWeighted(overlay, 0.45, roi, 0.55, 0.0, roi)
+        cv2.addWeighted(overlay, 0.35, roi, 0.65, 0.0, roi)
         cv2.rectangle(frame, (x1, y1), (x2, y2), rim_col, 1, cv2.LINE_AA)
 
     label = f"{cname} {trk['score']:.2f} #{trk['track_id']} {sec_code}"
@@ -482,6 +563,7 @@ def run_camera_demo(
         "hybrid_enabled": bool(hybrid_fod),
         "overlay_mode": "chams",
         "align_grid": False,
+        "chams_dirty": False,
         "latest_frame": None,
         "latest_raw_frame": None,
         "latest_auto_boxes": [],
@@ -509,7 +591,7 @@ def run_camera_demo(
             bg_calibrator.trigger_calibration(duration_sec=dur)
             with runtime_lock:
                 tracker.tracks.clear()
-                chams_cache.clear()
+                runtime_cfg["chams_dirty"] = True
             return {"ok": True, "duration": dur}
         if action == "clear_bg":
             bg_calibrator.clear_calibration()
@@ -909,18 +991,22 @@ def run_camera_demo(
                 boxes, scores, class_ids, c7x_ms, zoom_active, infer_ms = _timed_infer(frame, orig_wh, crop_rect, cur_low_th, use_lowlight_frame)
 
             boxes, scores, class_ids = suppress_live_overlaps(boxes, scores, class_ids)
+            boxes, scores, class_ids, hand_boxes = filter_hand_transient_boxes(frame, boxes, scores, class_ids)
 
             boxes, scores, class_ids, _, change_boxes = bg_calibrator.filter_with_frame(
                 frame, boxes, scores, class_ids, now=now_mono
             )
             bg_snap = bg_calibrator.status_snapshot(now_mono)
-            # Suppress widespread lighting floods (>55% of frame) while allowing up to 14 simultaneous FOD objects
+            # Suppress widespread lighting floods (>55% of frame) and border-touching hands from UnknownFOD / zoom
             frame_area = float(max(1, orig_w * orig_h))
             changed_area_ratio = sum(
                 max(0.0, float(cb[2] - cb[0])) * max(0.0, float(cb[3] - cb[1]))
                 for cb, _ in change_boxes
             ) / frame_area
-            stable_changes = change_boxes if (len(change_boxes) <= 14 and changed_area_ratio < 0.55) else []
+            if len(change_boxes) <= 14 and changed_area_ratio < 0.55:
+                stable_changes = [(cb, csc) for cb, csc in change_boxes if not is_probable_hand_roi(frame, cb)]
+            else:
+                stable_changes = []
             last_change_boxes = stable_changes
             if bg_snap["enabled"] and not bg_cal_announced and not bg_snap["calibrating"]:
                 bg_cal_announced = True
@@ -948,9 +1034,19 @@ def run_camera_demo(
                         boxes, scores, class_ids = eb, es, ec
 
             with runtime_lock:
+                if runtime_cfg["chams_dirty"]:
+                    chams_cache.clear()
+                    runtime_cfg["chams_dirty"] = False
                 empty_cb = (lambda box: bg_calibrator.region_looks_empty(box, orig_wh)) if bg_snap["has_reference"] else None
                 confirmed = tracker.update(
-                    boxes, scores, class_ids, now=now_mono, frame_wh=orig_wh, imu_shaking=imu_shaking, empty_checker=empty_cb
+                    boxes,
+                    scores,
+                    class_ids,
+                    now=now_mono,
+                    frame_wh=orig_wh,
+                    imu_shaking=imu_shaking,
+                    empty_checker=empty_cb,
+                    occluded_boxes=hand_boxes,
                 )
                 if cur_align_grid:
                     runtime_cfg["latest_raw_frame"] = frame.copy()
@@ -1039,6 +1135,7 @@ def run_camera_demo(
                     tier = get_risk_tier(cname)
                     sec_code, _, _ = compute_sector(trk["box"], orig_wh)
                     if cur_overlay_mode == "chams":
+                        is_trk_occluded = FODTracker._is_occluded_by(trk["box"], hand_boxes)
                         render_chams_overlay(
                             vis_frame,
                             trk,
@@ -1050,6 +1147,7 @@ def run_camera_demo(
                             box_scale=vis_scale,
                             chams_cache=chams_cache,
                             frame_idx=frame_idx,
+                            is_occluded=is_trk_occluded,
                         )
                     else:
                         x1, y1, x2, y2 = [int(round(v * vis_scale)) for v in trk["box"]]

@@ -144,13 +144,19 @@ class FODTracker:
                     continue
 
                 tbox = trk["box"]
+                tw = max(0.0, float(tbox[2] - tbox[0]))
+                th = max(0.0, float(tbox[3] - tbox[1]))
+                if not same_class:
+                    det_area = max(1.0, bw * bh)
+                    trk_area = max(1.0, tw * th)
+                    if (max(det_area, trk_area) / min(det_area, trk_area)) > 2.4:
+                        # Prevent a huge transient box (e.g. hand/arm) from hijacking an established smaller FOD track
+                        continue
                 iou = compute_iou_xyxy(box, tbox)
                 matched_ok = iou >= iou_thr
                 match_metric = iou
 
                 if (not matched_ok) and det_small:
-                    tw = max(0.0, float(tbox[2] - tbox[0]))
-                    th = max(0.0, float(tbox[3] - tbox[1]))
                     if max(tw, th) <= 44.0:
                         tcx, tcy = box_center(tbox)
                         dist = math.hypot(dcx - tcx, dcy - tcy)
@@ -198,6 +204,7 @@ class FODTracker:
                 if not is_low_stage:
                     trk["high_hits"] = trk.get("high_hits", 0) + 1
                 trk["misses"] = 0
+                trk["occluded_frames"] = 0
                 trk["low_hits"] = (trk.get("low_hits", 0) + 1) if is_low_stage else 0
                 trk["last_seen_ts"] = now
                 if (
@@ -217,7 +224,25 @@ class FODTracker:
                 matched_dets.add(det_idx)
         return matched_dets
 
-    def update(self, boxes, scores, class_ids, now=None, frame_wh=(1280, 720), imu_shaking=False, empty_checker=None):
+    @staticmethod
+    def _is_occluded_by(box, occluded_boxes):
+        if not occluded_boxes:
+            return False
+        bx1, by1, bx2, by2 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+        b_area = max(1.0, (bx2 - bx1) * (by2 - by1))
+        for ob in occluded_boxes:
+            ix1 = max(bx1, float(ob[0]))
+            iy1 = max(by1, float(ob[1]))
+            ix2 = min(bx2, float(ob[2]))
+            iy2 = min(by2, float(ob[3]))
+            inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+            if inter <= 0.0:
+                continue
+            if (inter / b_area) >= 0.30 or compute_iou_xyxy(box, ob) >= 0.25:
+                return True
+        return False
+
+    def update(self, boxes, scores, class_ids, now=None, frame_wh=(1280, 720), imu_shaking=False, empty_checker=None, occluded_boxes=None):
         now = time.monotonic() if now is None else float(now)
         diag = max(100.0, math.hypot(float(frame_wh[0]), float(frame_wh[1])))
         matched_tracks = set()
@@ -250,15 +275,19 @@ class FODTracker:
         surviving = []
         for trk_idx, trk in enumerate(self.tracks):
             if trk_idx not in matched_tracks:
-                trk["misses"] += 1
-                if (
-                    trk["confirmed"]
-                    and (not imu_shaking)
-                    and callable(empty_checker)
-                    and empty_checker(trk["box"])
-                ):
-                    # Physically removed object verified against empty runway BG-REF -> clear rapidly (~0.2s)
-                    trk["misses"] += 3
+                if trk["confirmed"] and self._is_occluded_by(trk["box"], occluded_boxes) and trk.get("occluded_frames", 0) < 45:
+                    # Freeze confirmed track while a hand/arm temporarily passes over it during placement
+                    trk["occluded_frames"] = trk.get("occluded_frames", 0) + 1
+                else:
+                    trk["misses"] += 1
+                    if (
+                        trk["confirmed"]
+                        and (not imu_shaking)
+                        and callable(empty_checker)
+                        and empty_checker(trk["box"])
+                    ):
+                        # Physically removed object verified against empty runway BG-REF -> clear rapidly (~0.2s)
+                        trk["misses"] += 3
             if trk["confirmed"]:
                 expired = (
                     trk["misses"] > effective_max_age
@@ -316,17 +345,36 @@ class FODTracker:
                     }
                 )
 
-        # Deduplicate surviving tracks that drifted into heavy overlap (keep real class & higher score)
+        # Deduplicate surviving tracks that drifted into heavy overlap.
+        # Protect established stationary FOD tracks (hits >= 5) from being overwritten by transient newcomers (e.g. hand).
         if len(surviving) > 1:
             surviving.sort(
-                key=lambda t: (1 if t["class_id"] >= 0 else 0, 1 if t["confirmed"] else 0, t["score"], t["hits"]),
+                key=lambda t: (
+                    1 if t["class_id"] >= 0 else 0,
+                    1 if t["confirmed"] else 0,
+                    1 if (t["hits"] >= 5 and t.get("state") == "STATIONARY") else 0,
+                    t["score"],
+                    t["hits"],
+                ),
                 reverse=True,
             )
             deduped = []
             for trk in surviving:
-                if any(compute_iou_xyxy(trk["box"], kept["box"]) >= 0.60 for kept in deduped):
-                    continue
-                deduped.append(trk)
+                tb = trk["box"]
+                ta = max(1.0, float((tb[2] - tb[0]) * (tb[3] - tb[1])))
+                is_dup = False
+                for kept in deduped:
+                    kb = kept["box"]
+                    ka = max(1.0, float((kb[2] - kb[0]) * (kb[3] - kb[1])))
+                    ov = compute_iou_xyxy(tb, kb)
+                    same_c = trk["class_id"] == kept["class_id"]
+                    area_ratio = max(ta, ka) / min(ta, ka)
+                    thr = 0.50 if (same_c or area_ratio < 2.2) else 0.65
+                    if ov >= thr:
+                        is_dup = True
+                        break
+                if not is_dup:
+                    deduped.append(trk)
             surviving = deduped
 
         self.tracks = surviving

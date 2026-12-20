@@ -353,7 +353,7 @@ class TestHatalarRegressions(unittest.TestCase):
         self.assertAlmostEqual(ar_ev, ar_np, places=3)
 
     def test_hata22_close_objects_preserved_and_chams_cache_ttl(self):
-        """HATA-22 regresyon testi: capraz buyuk Cekic yanindaki kucuk Kalem silinmemeli ve chams_cache 15 karede yenilenmeli."""
+        """HATA-22 ve Chams kararlilik testi: Cekic+Kalem korunmali, track-kilitli chams_cache 24 karede yerinde yenilenmeli."""
         import engine as eng_mod
         import infer as inf_mod
 
@@ -380,19 +380,91 @@ class TestHatalarRegressions(unittest.TestCase):
 
         frame = np.full((360, 640, 3), 25, dtype=np.uint8)
         frame[120:180, 120:200] = (220, 220, 220)
-        trk = {"track_id": 7, "box": np.array([100.0, 100.0, 220.0, 200.0], dtype=np.float32), "score": 0.9, "dwell_sec": 1.0}
+        trk = {"track_id": 7, "box": np.array([119.0, 100.0, 220.0, 200.0], dtype=np.float32), "score": 0.9, "dwell_sec": 1.0}
         cache = {}
         inf_mod.render_chams_overlay(frame.copy(), trk, "Bolt", "CRITICAL", "B2", (640, 360), chams_cache=cache, frame_idx=0)
-        k1 = list(cache.keys())
-        inf_mod.render_chams_overlay(frame.copy(), trk, "Bolt", "CRITICAL", "B2", (640, 360), chams_cache=cache, frame_idx=15)
-        self.assertGreater(len(cache), len(k1))
+        self.assertIn(7, cache)
+        # 1 px jitter across 6 px boundary must NOT thrash or recreate cache entry
+        trk_jit = dict(trk, box=np.array([120.0, 100.0, 220.0, 200.0], dtype=np.float32))
+        inf_mod.render_chams_overlay(frame.copy(), trk_jit, "Bolt", "CRITICAL", "B2", (640, 360), chams_cache=cache, frame_idx=1)
+        self.assertEqual(cache[7]["frame_idx"], 0)
+        # Occluded by hand holds the exact cached silhouette without recomputing
+        inf_mod.render_chams_overlay(frame.copy(), trk, "Bolt", "CRITICAL", "B2", (640, 360), chams_cache=cache, frame_idx=30, is_occluded=True)
+        self.assertEqual(cache[7]["frame_idx"], 0)
+        # Refresh in-place after 24 unoccluded frames (single key per track_id)
+        inf_mod.render_chams_overlay(frame.copy(), trk, "Bolt", "CRITICAL", "B2", (640, 360), chams_cache=cache, frame_idx=24)
+        self.assertEqual(len(cache), 1)
+        self.assertEqual(cache[7]["frame_idx"], 24)
 
         # Bounded FIFO eviction avoids full-cache wipe spikes on ARM CPU
-        full_cache = {(i,): ([], None, (0, 0, 1, 1)) for i in range(36)}
+        full_cache = {100 + i: {"box": (0, 0, 1, 1), "frame_idx": 0} for i in range(36)}
         inf_mod.render_chams_overlay(frame.copy(), trk, "Bolt", "CRITICAL", "B2", (640, 360), chams_cache=full_cache, frame_idx=30)
         self.assertLessEqual(len(full_cache), 36)
-        self.assertNotIn((0,), full_cache)
-        self.assertIn((35,), full_cache)
+        self.assertNotIn(100, full_cache)
+        self.assertIn(7, full_cache)
+
+    def test_chams_single_centered_contour_on_small_roi(self):
+        """Kucuk/orta ROI'de (<120x120) ayrık kose parcasi ikinci bir Chams olusturmamali."""
+        import infer as inf_mod
+
+        roi = np.full((90, 90, 3), 25, dtype=np.uint8)
+        roi[30:60, 30:60] = (230, 230, 230)  # centered primary FOD
+        roi[4:22, 4:22] = (230, 230, 230)    # stray corner blob
+        cnts, mask, _ = inf_mod._extract_chams_contours(roi, (100.0, 100.0, 190.0, 190.0), (640, 360))
+        self.assertEqual(len(cnts), 1)
+        self.assertIsNotNone(mask)
+        self.assertGreater(int(mask[45, 45]), 0)
+        self.assertEqual(int(mask[12, 12]), 0)
+
+    def test_hand_occlusion_preserves_stationary_pen_track(self):
+        """El kalem ustunden gecerken kalem bastirilmamali, hijacked olmamali ve silinmemeli."""
+        import engine as eng_mod
+
+        # Frame with a large border-touching skin-colored hand entering from right edge + small pen inside
+        frame = np.full((360, 640, 3), 28, dtype=np.uint8)
+        frame[80:355, 360:640] = (120, 150, 200)  # BGR approximation of human skin tone
+        pen_box = np.array([420.0, 160.0, 470.0, 260.0], dtype=np.float32)
+        hand_box = np.array([360.0, 80.0, 640.0, 355.0], dtype=np.float32)
+
+        # Even before hand filtering, large cross-class box (>=2.2x area) must NOT suppress smaller pen
+        sb, _, sc = eng_mod.suppress_live_overlaps(
+            np.array([hand_box, pen_box], dtype=np.float32),
+            np.array([0.92, 0.58], dtype=np.float32),
+            np.array([29, 19], dtype=np.int64),
+        )
+        self.assertEqual(len(sb), 2)
+        self.assertEqual(set(map(int, sc)), {29, 19})
+
+        # Hand filter separates border-touching skin ROI and preserves the pen
+        fb, fs, fc, hands = eng_mod.filter_hand_transient_boxes(
+            frame,
+            np.array([hand_box, pen_box], dtype=np.float32),
+            np.array([0.92, 0.58], dtype=np.float32),
+            np.array([29, 19], dtype=np.int64),
+        )
+        self.assertEqual(len(hands), 1)
+        self.assertEqual(len(fb), 1)
+        self.assertEqual(int(fc[0]), 19)
+
+        # Tracker keeps confirmed stationary pen pinned across full occlusion and rejects huge cross-class hijack
+        ft = trk_mod.FODTracker(high_thresh=0.25, min_hits=3, max_age=5)
+        for i in range(6):
+            conf = ft.update([pen_box], [0.58], [19], now=1.0 + i * 0.05, frame_wh=(640, 360))
+        self.assertEqual(len(conf), 1)
+        pen_tid = conf[0]["track_id"]
+
+        # While occluded by hand for 12 frames (exceeding max_age=5), pen MUST stay alive with same ID & class
+        for i in range(12):
+            conf_occ = ft.update([], [], [], now=1.4 + i * 0.05, frame_wh=(640, 360), occluded_boxes=hands)
+            self.assertEqual(len(conf_occ), 1)
+            self.assertEqual(conf_occ[0]["track_id"], pen_tid)
+            self.assertEqual(conf_occ[0]["class_id"], 19)
+
+        # Huge cross-class detection (e.g. non-skin sleeve/hand) must NOT hijack pen's track_id or class
+        conf_big = ft.update([hand_box], [0.92], [29], now=2.1, frame_wh=(640, 360), occluded_boxes=hands)
+        pen_trks = [t for t in conf_big if t["track_id"] == pen_tid]
+        self.assertEqual(len(pen_trks), 1)
+        self.assertEqual(pen_trks[0]["class_id"], 19)
 
 
 if __name__ == "__main__":
